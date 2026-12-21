@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Quant Terminal",
+  "description": "Institutional-grade quantitative stock time series studio with synchronized ECharts analytics, Yahoo Finance live market data, KaTeX/MathML equations, volatility regimes, EVT tail risk, derivatives GEX/RND, and point-in-time fundamentals.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

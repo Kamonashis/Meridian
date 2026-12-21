@@ -1,0 +1,1366 @@
+import YahooFinance from 'yahoo-finance2';
+import type {
+  DividendEvent,
+  EarningsRecord,
+  FactorsResponse,
+  FinancialPeriod,
+  FundamentalsResponse,
+  HistoryResponse,
+  Interval,
+  LiveTick,
+  MultiResponse,
+  OHLCVBar,
+  OptionContract,
+  OptionsResponse,
+  PeerFactorSnapshot,
+  ProvenanceStatus,
+  Range,
+  SearchResult,
+  SplitEvent,
+  StressApiResponse,
+} from '../lib/quant/types';
+import { solveImpliedVolatility, timeToExpiryYears } from '../lib/quant/options';
+
+import { marketCache, type CacheStats } from '../lib/server/cache';
+
+const yf = new YahooFinance({
+  suppressNotices: ['yahooSurvey', 'ripHistorical'],
+});
+
+export function getMarketCacheStats(): CacheStats {
+  return marketCache.stats();
+}
+
+const SYMBOL_RE = /^[A-Z0-9.\-^=]{1,16}$/;
+export function sanitizeSymbol(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toUpperCase();
+  if (!SYMBOL_RE.test(cleaned)) return null;
+  return cleaned;
+}
+
+const VALID_INTERVALS = new Set<Interval>(['1m', '5m', '15m', '1h', '1d', '1wk', '1mo']);
+const VALID_RANGES = new Set<Range>(['1d', '5d', '1mo', '3mo', '6mo', '1y', '2y', '5y', '10y', 'max']);
+
+export function sanitizeInterval(raw: unknown): Interval {
+  const v = typeof raw === 'string' ? raw.trim() : '1d';
+  return VALID_INTERVALS.has(v as Interval) ? (v as Interval) : '1d';
+}
+
+export function sanitizeRange(raw: unknown): Range {
+  const v = typeof raw === 'string' ? raw.trim() : '2y';
+  return VALID_RANGES.has(v as Range) ? (v as Range) : '2y';
+}
+
+function rangeToStartDate(range: Range, interval: Interval): Date {
+  const now = new Date();
+  const d = new Date(now.getTime());
+  // Clamp intraday ranges to Yahoo Finance limits
+  if (interval === '1m') {
+    d.setDate(d.getDate() - (range === '1d' ? 1 : 6));
+    return d;
+  }
+  if (interval === '5m' || interval === '15m') {
+    const days = range === '1d' ? 1 : range === '5d' ? 7 : 55;
+    d.setDate(d.getDate() - days);
+    return d;
+  }
+  if (interval === '1h') {
+    const days = range === '1d' ? 2 : range === '5d' ? 7 : range === '1mo' ? 31 : range === '3mo' ? 92 : range === '6mo' ? 185 : 700;
+    d.setDate(d.getDate() - days);
+    return d;
+  }
+
+  switch (range) {
+    case '1d': d.setDate(d.getDate() - 5); break;
+    case '5d': d.setDate(d.getDate() - 10); break;
+    case '1mo': d.setMonth(d.getMonth() - 1); break;
+    case '3mo': d.setMonth(d.getMonth() - 3); break;
+    case '6mo': d.setMonth(d.getMonth() - 6); break;
+    case '1y': d.setFullYear(d.getFullYear() - 1); break;
+    case '2y': d.setFullYear(d.getFullYear() - 2); break;
+    case '5y': d.setFullYear(d.getFullYear() - 5); break;
+    case '10y': d.setFullYear(d.getFullYear() - 10); break;
+    case 'max': d.setFullYear(d.getFullYear() - 25); break;
+  }
+  return d;
+}
+
+function effectiveInterval(interval: Interval, range: Range): Interval {
+  if (interval === '1m' && !['1d', '5d'].includes(range)) return '15m';
+  if ((interval === '5m' || interval === '15m') && !['1d', '5d', '1mo'].includes(range)) return '1h';
+  if (interval === '1h' && ['5y', '10y', 'max'].includes(range)) return '1d';
+  return interval;
+}
+
+function formatBarTime(date: Date, isIntraday: boolean): string {
+  const iso = date.toISOString();
+  return isIntraday ? iso.slice(0, 16).replace('T', ' ') : iso.slice(0, 10);
+}
+
+export async function fetchHistory(symbol: string, rawRange: Range, rawInterval: Interval): Promise<HistoryResponse> {
+  const interval = effectiveInterval(rawInterval, rawRange);
+  const range = rawRange;
+  const cacheKey = `history:${symbol}:${range}:${interval}`;
+  const isIntraday = ['1m', '5m', '15m', '1h'].includes(interval);
+  const { value } = await marketCache.getOrFetch<HistoryResponse>(
+    cacheKey,
+    isIntraday ? 60_000 : 300_000,
+    async () => {
+  const period1 = rangeToStartDate(range, interval);
+  const chart = await yf.chart(symbol, {
+    period1,
+    interval,
+    events: 'div,split',
+  });
+
+  const rawQuotes = chart.quotes ?? [];
+  const meta = chart.meta ?? {};
+
+  const dividends: DividendEvent[] = (chart.events?.dividends ?? [])
+    .map((d) => {
+      const dt = d.date instanceof Date ? d.date : new Date(Number(d.date) * 1000);
+      return {
+        date: dt.toISOString().slice(0, 10),
+        timestamp: dt.getTime(),
+        amount: Number(d.amount ?? 0),
+      };
+    })
+    .filter((d) => Number.isFinite(d.amount) && d.amount > 0)
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  const splits: SplitEvent[] = (chart.events?.splits ?? [])
+    .map((s) => {
+      const dt = s.date instanceof Date ? s.date : new Date(Number(s.date) * 1000);
+      const num = Number(s.numerator ?? 1);
+      const den = Math.max(1, Number(s.denominator ?? 1));
+      return {
+        date: dt.toISOString().slice(0, 10),
+        timestamp: dt.getTime(),
+        numerator: num,
+        denominator: den,
+        ratio: num / den,
+        label: s.splitRatio || `${num}:${den}`,
+      };
+    })
+    .filter((s) => Number.isFinite(s.ratio) && s.ratio > 0)
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  // Build clean OHLCV array
+  const cleanQuotes = rawQuotes.filter(
+    (q) =>
+      q &&
+      q.date instanceof Date &&
+      typeof q.close === 'number' &&
+      Number.isFinite(q.close) &&
+      q.close > 0,
+  );
+
+  // Compute split-adjusted & dividend-reinvested Total Return Index
+  const bars: OHLCVBar[] = [];
+  let tri = 100;
+  let prevAdjClose: number | null = null;
+  let lastSplitRatio = 1;
+  // Build cumulative forward split factors for nominal close reconstruction if needed
+  const splitByDate = splits.map((s) => ({ ts: s.timestamp, ratio: s.ratio }));
+
+  for (let i = 0; i < cleanQuotes.length; i++) {
+    const q = cleanQuotes[i];
+    const ts = q.date.getTime();
+    const close = Number(q.close);
+    const open = typeof q.open === 'number' && Number.isFinite(q.open) && q.open > 0 ? q.open : close;
+    const high = typeof q.high === 'number' && Number.isFinite(q.high) && q.high > 0 ? Math.max(q.high, open, close) : Math.max(open, close);
+    const low = typeof q.low === 'number' && Number.isFinite(q.low) && q.low > 0 ? Math.min(q.low, open, close) : Math.min(open, close);
+    const adjClose = typeof q.adjclose === 'number' && Number.isFinite(q.adjclose) && q.adjclose > 0 ? q.adjclose : close;
+    const volume = typeof q.volume === 'number' && Number.isFinite(q.volume) && q.volume >= 0 ? q.volume : 0;
+
+    // Yahoo Finance historical close is already split-adjusted; reconstruct nominal using future splits
+    let futureSplitFactor = 1;
+    for (const s of splitByDate) {
+      if (s.ts > ts) futureSplitFactor *= s.ratio;
+    }
+    lastSplitRatio = futureSplitFactor;
+    const nominalClose = close * lastSplitRatio;
+
+    if (prevAdjClose !== null && prevAdjClose > 0) {
+      tri *= adjClose / prevAdjClose;
+    }
+    prevAdjClose = adjClose;
+
+    bars.push({
+      time: formatBarTime(q.date, isIntraday),
+      timestamp: ts,
+      open,
+      high,
+      low,
+      close: nominalClose,
+      adjClose,
+      splitAdjClose: close,
+      totalReturnIndex: tri,
+      volume,
+      dollarVolume: volume * close,
+    });
+  }
+
+  const lastBar = bars[bars.length - 1];
+  const prevBar = bars.length > 1 ? bars[bars.length - 2] : lastBar;
+
+  const warnings: string[] = [];
+  if (rawInterval !== interval) {
+    warnings.push(`Interval adjusted from ${rawInterval} to ${interval} for ${range} window limits.`);
+  }
+
+  const response: HistoryResponse = {
+    meta: {
+      symbol: meta.symbol || symbol,
+      currency: meta.currency || 'USD',
+      exchangeName: meta.exchangeName || '',
+      instrumentType: meta.instrumentType || 'EQUITY',
+      shortName: meta.shortName || meta.symbol || symbol,
+      longName: meta.longName || meta.shortName || symbol,
+      regularMarketPrice: Number(meta.regularMarketPrice ?? lastBar?.splitAdjClose ?? 0),
+      previousClose: Number(meta.chartPreviousClose ?? prevBar?.splitAdjClose ?? 0),
+      regularMarketDayHigh: Number(meta.regularMarketDayHigh ?? lastBar?.high ?? 0),
+      regularMarketDayLow: Number(meta.regularMarketDayLow ?? lastBar?.low ?? 0),
+      regularMarketVolume: Number(meta.regularMarketVolume ?? lastBar?.volume ?? 0),
+      fiftyTwoWeekHigh: Number(meta.fiftyTwoWeekHigh ?? 0),
+      fiftyTwoWeekLow: Number(meta.fiftyTwoWeekLow ?? 0),
+      timezone: meta.exchangeTimezoneName || 'UTC',
+      interval,
+      range,
+    },
+    bars,
+    dividends,
+    splits,
+    provenance: 'LIVE',
+    fetchedAt: new Date().toISOString(),
+    warnings: warnings.length > 0 ? warnings : undefined,
+  };
+
+  return response;
+    },
+    { onHit: (cached) => ({ ...cached, provenance: 'CACHED' }) },
+  );
+  return value;
+}
+
+// Cached risk-free rate from ^TNX (10Y Treasury yield)
+async function getRiskFreeRate(): Promise<number> {
+  const key = 'macro:rf:tnx';
+  const cached = marketCache.get<number>(key);
+  if (cached !== undefined) return cached;
+  try {
+    const ch = await yf.chart('^TNX', {
+      period1: new Date(Date.now() - 10 * 86400000),
+      interval: '1d',
+    });
+    const last = (ch.quotes ?? []).filter((q) => typeof q.close === 'number' && q.close > 0).at(-1);
+    const rate = last && last.close ? Math.max(0.005, Math.min(0.15, last.close / 100)) : 0.043;
+    marketCache.set(key, rate, 3_600_000);
+    return rate;
+  } catch {
+    return 0.043;
+  }
+}
+
+function normalizeContract(
+  raw: Record<string, unknown>,
+  expirationIso: string,
+  spot: number,
+  T: number,
+  r: number,
+  type: 'call' | 'put',
+): { contract: OptionContract; estimated: boolean } {
+  const strike = Number(raw.strike ?? 0);
+  const bid = Number.isFinite(Number(raw.bid)) ? Number(raw.bid) : 0;
+  const ask = Number.isFinite(Number(raw.ask)) ? Number(raw.ask) : 0;
+  const lastPrice = Number.isFinite(Number(raw.lastPrice)) ? Number(raw.lastPrice) : 0;
+  const mid = bid > 0 && ask > 0 ? 0.5 * (bid + ask) : lastPrice;
+  const volume = Number.isFinite(Number(raw.volume)) ? Number(raw.volume) : 0;
+  const openInterest = Number.isFinite(Number(raw.openInterest)) ? Number(raw.openInterest) : 0;
+  let iv = Number(raw.impliedVolatility ?? 0);
+  let estimated = false;
+
+  if (!Number.isFinite(iv) || iv <= 0.005 || iv > 4.5) {
+    const solved = solveImpliedVolatility(type, mid, spot, strike, T, r, 0);
+    if (solved !== null) {
+      iv = solved;
+      estimated = true;
+    } else {
+      iv = 0;
+    }
+  }
+
+  return {
+    estimated,
+    contract: {
+      contractSymbol: String(raw.contractSymbol ?? ''),
+      strike,
+      expiration: expirationIso,
+      lastPrice,
+      bid,
+      ask,
+      mid,
+      volume,
+      openInterest,
+      impliedVolatility: iv,
+      inTheMoney: Boolean(raw.inTheMoney),
+      ivEstimated: estimated,
+    },
+  };
+}
+
+export async function fetchOptions(symbol: string, requestedExp?: string): Promise<OptionsResponse> {
+  const cacheKey = `options:${symbol}:${requestedExp || 'default'}`;
+  const { value } = await marketCache.getOrFetch<OptionsResponse>(
+    cacheKey,
+    180_000,
+    async () => {
+
+  const r = await getRiskFreeRate();
+  let primary;
+  try {
+    const opts = requestedExp && /^\d{4}-\d{2}-\d{2}$/.test(requestedExp)
+      ? { date: new Date(`${requestedExp}T00:00:00Z`) }
+      : {};
+    primary = await yf.options(symbol, opts);
+  } catch (err) {
+    return {
+      symbol,
+      spot: 0,
+      currency: 'USD',
+      expirationDates: [],
+      selectedExpiration: '',
+      calls: [],
+      puts: [],
+      riskFreeRate: r,
+      dividendYield: 0,
+      provenance: 'LIVE',
+      hasOptions: false,
+      fetchedAt: new Date().toISOString(),
+      warnings: [err instanceof Error ? err.message : 'Options chain unavailable for this symbol.'],
+    };
+  }
+
+  const expDates = (primary.expirationDates ?? [])
+    .map((d) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10)))
+    .filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s))
+    .sort();
+
+  const spot = Number(primary.quote?.regularMarketPrice ?? 0);
+  const currency = String(primary.quote?.currency ?? 'USD');
+  const divYieldRaw = Number((primary.quote as Record<string, unknown> | undefined)?.dividendYield ?? 0);
+  const dividendYield = Number.isFinite(divYieldRaw) ? Math.min(0.15, divYieldRaw / 100) : 0;
+
+  if (expDates.length === 0 || !primary.options?.[0] || spot <= 0) {
+    return {
+      symbol,
+      spot,
+      currency,
+      expirationDates: expDates,
+      selectedExpiration: '',
+      calls: [],
+      puts: [],
+      riskFreeRate: r,
+      dividendYield,
+      provenance: 'LIVE',
+      hasOptions: false,
+      fetchedAt: new Date().toISOString(),
+    };
+  }
+
+  const firstChain = primary.options[0];
+  const selExp = requestedExp && expDates.includes(requestedExp)
+    ? requestedExp
+    : firstChain.expirationDate instanceof Date
+      ? firstChain.expirationDate.toISOString().slice(0, 10)
+      : expDates[0];
+
+  const T = timeToExpiryYears(selExp);
+  let anyEstimated = false;
+  const calls: OptionContract[] = (firstChain.calls ?? []).map((c) => {
+    const res = normalizeContract(c as unknown as Record<string, unknown>, selExp, spot, T, r, 'call');
+    if (res.estimated) anyEstimated = true;
+    return res.contract;
+  });
+  const puts: OptionContract[] = (firstChain.puts ?? []).map((p) => {
+    const res = normalizeContract(p as unknown as Record<string, unknown>, selExp, spot, T, r, 'put');
+    if (res.estimated) anyEstimated = true;
+    return res.contract;
+  });
+
+  // Also grab up to 6 term-structure expirations for smile comparison & ATM term structure
+  const chainsByExpiration: Record<string, { calls: OptionContract[]; puts: OptionContract[] }> = {
+    [selExp]: { calls, puts },
+  };
+
+  // Sample evenly across expirationDates (max 5 extra parallel fetches)
+  const extraTargets: string[] = [];
+  if (expDates.length > 1) {
+    const indices = new Set<number>();
+    const desired = Math.min(5, expDates.length - 1);
+    for (let i = 1; i <= desired; i++) {
+      const idx = Math.min(expDates.length - 1, Math.round((i * (expDates.length - 1)) / (desired + 0.5)));
+      indices.add(idx);
+    }
+    for (const idx of indices) {
+      const e = expDates[idx];
+      if (e !== selExp && !extraTargets.includes(e)) extraTargets.push(e);
+    }
+  }
+
+  await Promise.allSettled(
+    extraTargets.map(async (expIso) => {
+      try {
+        const sub = await yf.options(symbol, { date: new Date(`${expIso}T00:00:00Z`) });
+        const ch = sub.options?.[0];
+        if (!ch) return;
+        const subT = timeToExpiryYears(expIso);
+        chainsByExpiration[expIso] = {
+          calls: (ch.calls ?? []).map((c) => normalizeContract(c as unknown as Record<string, unknown>, expIso, spot, subT, r, 'call').contract),
+          puts: (ch.puts ?? []).map((p) => normalizeContract(p as unknown as Record<string, unknown>, expIso, spot, subT, r, 'put').contract),
+        };
+      } catch {
+        // Ignore single expiry failure
+      }
+    }),
+  );
+
+  const provenance: ProvenanceStatus = anyEstimated ? 'ESTIMATED' : 'LIVE';
+  const result: OptionsResponse = {
+    symbol,
+    spot,
+    currency,
+    expirationDates: expDates,
+    selectedExpiration: selExp,
+    calls,
+    puts,
+    chainsByExpiration,
+    riskFreeRate: r,
+    dividendYield,
+    provenance,
+    hasOptions: calls.length > 0 || puts.length > 0,
+    fetchedAt: new Date().toISOString(),
+  };
+
+  return result;
+    },
+    {
+      onHit: (cached) => ({ ...cached, provenance: 'CACHED' }),
+      shouldCache: (res) => res.hasOptions,
+    },
+  );
+  return value;
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  const ms = Date.parse(isoDate);
+  if (!Number.isFinite(ms)) return isoDate;
+  return new Date(ms + days * 86400000).toISOString().slice(0, 10);
+}
+
+function toNum(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+export async function fetchFundamentals(symbol: string): Promise<FundamentalsResponse> {
+  const cacheKey = `fundamentals:${symbol}`;
+  const { value } = await marketCache.getOrFetch<FundamentalsResponse>(
+    cacheKey,
+    1_800_000,
+    async () => {
+
+  const warnings: string[] = [];
+  let qs: Record<string, unknown> = {};
+  try {
+    qs = (await yf.quoteSummary(symbol, {
+      modules: [
+        'price',
+        'summaryDetail',
+        'defaultKeyStatistics',
+        'financialData',
+        'assetProfile',
+        'earningsHistory',
+        'calendarEvents',
+        'majorHoldersBreakdown',
+      ],
+    })) as unknown as Record<string, unknown>;
+  } catch (err) {
+    warnings.push(err instanceof Error ? err.message : 'Quote summary partially unavailable.');
+  }
+
+  const priceMod = (qs.price ?? {}) as Record<string, unknown>;
+  const detail = (qs.summaryDetail ?? {}) as Record<string, unknown>;
+  const stats = (qs.defaultKeyStatistics ?? {}) as Record<string, unknown>;
+  const fin = (qs.financialData ?? {}) as Record<string, unknown>;
+  const profile = (qs.assetProfile ?? {}) as Record<string, unknown>;
+  const holders = (qs.majorHoldersBreakdown ?? {}) as Record<string, unknown>;
+  const cal = (qs.calendarEvents ?? {}) as Record<string, unknown>;
+  const ehMod = (qs.earningsHistory ?? {}) as Record<string, unknown>;
+
+  let quarterly: FinancialPeriod[] = [];
+  let annual: FinancialPeriod[] = [];
+
+  try {
+    const startQ = new Date();
+    startQ.setFullYear(startQ.getFullYear() - 5);
+    const ftsQ = (await yf.fundamentalsTimeSeries(symbol, {
+      period1: startQ,
+      type: 'quarterly',
+      module: 'all',
+    })) as unknown as Record<string, unknown>[];
+
+    quarterly = ftsQ
+      .map((row) => {
+        const dt = row.date instanceof Date ? row.date.toISOString().slice(0, 10) : String(row.date ?? '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) return null;
+        const ocf = toNum(row.cashFlowFromContinuingOperatingActivities) ?? toNum(row.operatingCashFlow);
+        const capex = toNum(row.capitalExpenditure);
+        const fcf = toNum(row.freeCashFlow) ?? (ocf !== null && capex !== null ? ocf + capex : null);
+        const longDebt = toNum(row.longTermDebt) ?? 0;
+        const curDebt = toNum(row.currentDebt) ?? 0;
+        const totalDebt = toNum(row.totalDebt) ?? (longDebt + curDebt > 0 ? longDebt + curDebt : null);
+        const ebitda = toNum(row.EBITDA) ?? toNum(row.normalizedEBITDA);
+        const shares = toNum(row.ordinarySharesNumber) ?? toNum(row.dilutedAverageShares);
+        const netInc = toNum(row.netIncomeCommonStockholders) ?? toNum(row.netIncome);
+        const eps = toNum(row.dilutedEPS) ?? (netInc !== null && shares && shares > 0 ? netInc / shares : null);
+
+        return {
+          fiscalDate: dt,
+          // Point-in-Time lag: 45 days post quarter-end when exact filing timestamp unavailable
+          announcementDate: addDaysIso(dt, 45),
+          pitLagDays: 45,
+          pitEstimated: true,
+          periodType: 'quarterly' as const,
+          revenue: toNum(row.totalRevenue) ?? toNum(row.operatingRevenue),
+          grossProfit: toNum(row.grossProfit),
+          operatingIncome: toNum(row.operatingIncome) ?? toNum(row.EBIT),
+          netIncome: netInc,
+          ebitda,
+          operatingCashFlow: ocf,
+          capex,
+          freeCashFlow: fcf,
+          totalDebt,
+          cashAndEquivalents: toNum(row.cashAndCashEquivalents) ?? toNum(row.cashEquivalents),
+          stockholdersEquity: toNum(row.stockholdersEquity) ?? toNum(row.totalEquityGrossMinorityInterest),
+          sharesOutstanding: shares,
+          dilutedEPS: eps,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => a.fiscalDate.localeCompare(b.fiscalDate));
+
+    const startA = new Date();
+    startA.setFullYear(startA.getFullYear() - 6);
+    const ftsA = (await yf.fundamentalsTimeSeries(symbol, {
+      period1: startA,
+      type: 'annual',
+      module: 'all',
+    })) as unknown as Record<string, unknown>[];
+
+    annual = ftsA
+      .map((row) => {
+        const dt = row.date instanceof Date ? row.date.toISOString().slice(0, 10) : String(row.date ?? '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) return null;
+        const ocf = toNum(row.cashFlowFromContinuingOperatingActivities) ?? toNum(row.operatingCashFlow);
+        const capex = toNum(row.capitalExpenditure);
+        const fcf = toNum(row.freeCashFlow) ?? (ocf !== null && capex !== null ? ocf + capex : null);
+        const totalDebt = toNum(row.totalDebt) ?? ((toNum(row.longTermDebt) ?? 0) + (toNum(row.currentDebt) ?? 0) || null);
+        const shares = toNum(row.ordinarySharesNumber) ?? toNum(row.dilutedAverageShares);
+        const netInc = toNum(row.netIncomeCommonStockholders) ?? toNum(row.netIncome);
+        return {
+          fiscalDate: dt,
+          announcementDate: addDaysIso(dt, 60),
+          pitLagDays: 60,
+          pitEstimated: true,
+          periodType: 'annual' as const,
+          revenue: toNum(row.totalRevenue) ?? toNum(row.operatingRevenue),
+          grossProfit: toNum(row.grossProfit),
+          operatingIncome: toNum(row.operatingIncome) ?? toNum(row.EBIT),
+          netIncome: netInc,
+          ebitda: toNum(row.EBITDA) ?? toNum(row.normalizedEBITDA),
+          operatingCashFlow: ocf,
+          capex,
+          freeCashFlow: fcf,
+          totalDebt,
+          cashAndEquivalents: toNum(row.cashAndCashEquivalents) ?? toNum(row.cashEquivalents),
+          stockholdersEquity: toNum(row.stockholdersEquity) ?? toNum(row.totalEquityGrossMinorityInterest),
+          sharesOutstanding: shares,
+          dilutedEPS: toNum(row.dilutedEPS) ?? (netInc !== null && shares && shares > 0 ? netInc / shares : null),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => a.fiscalDate.localeCompare(b.fiscalDate));
+  } catch (err) {
+    warnings.push(err instanceof Error ? err.message : 'Fundamentals time series unavailable.');
+  }
+
+  const rawEh = (Array.isArray(ehMod.history) ? ehMod.history : []) as Record<string, unknown>[];
+  const earningsHistory: EarningsRecord[] = rawEh
+    .map((h) => {
+      const qDt = h.quarter instanceof Date ? h.quarter.toISOString().slice(0, 10) : String(h.quarter ?? '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(qDt)) return null;
+      return {
+        quarter: qDt,
+        announcementDate: addDaysIso(qDt, 35),
+        pitEstimated: true,
+        pitLagDays: 35,
+        epsActual: toNum(h.epsActual),
+        epsEstimate: toNum(h.epsEstimate),
+        epsDifference: toNum(h.epsDifference),
+        surprisePercent: toNum(h.surprisePercent),
+        period: String(h.period ?? ''),
+      };
+    })
+    .filter((x): x is EarningsRecord => x !== null)
+    .sort((a, b) => a.quarter.localeCompare(b.quarter));
+
+  const marketCap = toNum(priceMod.marketCap) ?? toNum(detail.marketCap);
+  const fcfTotal = toNum(fin.freeCashflow);
+  const fcfYield = marketCap && marketCap > 0 && fcfTotal !== null ? fcfTotal / marketCap : null;
+
+  const calEarn = (cal.earnings ?? {}) as Record<string, unknown>;
+  const calDates = Array.isArray(calEarn.earningsDate) ? calEarn.earningsDate : [];
+  const nextEarnRaw = calDates[0];
+  const nextEarningsDate =
+    nextEarnRaw instanceof Date
+      ? nextEarnRaw.toISOString().slice(0, 10)
+      : typeof nextEarnRaw === 'string'
+        ? nextEarnRaw.slice(0, 10)
+        : null;
+
+  const result: FundamentalsResponse = {
+    symbol,
+    shortName: String(priceMod.shortName ?? symbol),
+    currency: String(priceMod.currency ?? 'USD'),
+    sector: typeof profile.sector === 'string' ? profile.sector : null,
+    industry: typeof profile.industry === 'string' ? profile.industry : null,
+    summary: {
+      marketCap,
+      enterpriseValue: toNum(stats.enterpriseValue),
+      trailingPE: toNum(detail.trailingPE),
+      forwardPE: toNum(detail.forwardPE) ?? toNum(stats.forwardPE),
+      priceToSales: toNum(detail.priceToSalesTrailing12Months),
+      priceToBook: toNum(stats.priceToBook),
+      evToEbitda: toNum(stats.enterpriseToEbitda),
+      evToRevenue: toNum(stats.enterpriseToRevenue),
+      dividendYield: toNum(detail.dividendYield),
+      payoutRatio: toNum(detail.payoutRatio),
+      beta: toNum(detail.beta) ?? toNum(stats.beta),
+      profitMargin: toNum(fin.profitMargins) ?? toNum(stats.profitMargins),
+      operatingMargin: toNum(fin.operatingMargins),
+      returnOnEquity: toNum(fin.returnOnEquity),
+      returnOnAssets: toNum(fin.returnOnAssets),
+      debtToEquity: toNum(fin.debtToEquity),
+      currentRatio: toNum(fin.currentRatio),
+      freeCashFlowYield: fcfYield,
+      shortPercentOfFloat: toNum(stats.shortPercentOfFloat),
+      shortRatio: toNum(stats.shortRatio),
+      sharesShort: toNum(stats.sharesShort),
+      insidersPercentHeld: toNum(holders.insidersPercentHeld),
+      institutionsPercentHeld: toNum(holders.institutionsPercentHeld),
+      institutionsCount: toNum(holders.institutionsCount),
+      nextEarningsDate,
+    },
+    quarterly,
+    annual,
+    earningsHistory,
+    provenance: 'LIVE',
+    pitLagApplied: true,
+    fetchedAt: new Date().toISOString(),
+    warnings: warnings.length > 0 ? warnings : undefined,
+  };
+
+  return result;
+    },
+    { onHit: (cached) => ({ ...cached, provenance: 'CACHED' }) },
+  );
+  return value;
+}
+
+export async function fetchMulti(primary: string, peers: string[], range: Range): Promise<MultiResponse> {
+  const uniqueSymbols = Array.from(new Set([primary, ...peers])).slice(0, 9);
+  const cacheKey = `multi:${uniqueSymbols.join(',')}:${range}`;
+  const { value } = await marketCache.getOrFetch<MultiResponse>(
+    cacheKey,
+    300_000,
+    async () => {
+
+  const period1 = rangeToStartDate(range, '1d');
+  const warnings: string[] = [];
+  const fetched = new Map<string, { shortName: string; currency: string; map: Map<string, number>; lastPrice: number | null }>();
+
+  await Promise.all(
+    uniqueSymbols.map(async (sym) => {
+      try {
+        const ch = await yf.chart(sym, { period1, interval: '1d' });
+        const map = new Map<string, number>();
+        let lastPrice: number | null = null;
+        for (const q of ch.quotes ?? []) {
+          if (!q?.date) continue;
+          const val = typeof q.adjclose === 'number' && q.adjclose > 0 ? q.adjclose : q.close;
+          if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+            const dt = q.date.toISOString().slice(0, 10);
+            map.set(dt, val);
+            lastPrice = val;
+          }
+        }
+        if (map.size > 0) {
+          fetched.set(sym, {
+            shortName: ch.meta?.shortName || sym,
+            currency: ch.meta?.currency || 'USD',
+            map,
+            lastPrice,
+          });
+        } else {
+          warnings.push(`No price series returned for ${sym}.`);
+        }
+      } catch {
+        warnings.push(`Failed to fetch ${sym}.`);
+      }
+    }),
+  );
+
+  // Align to primary ticker's trading calendar (or union sorted if primary missing)
+  const primaryData = fetched.get(primary);
+  const dateSet = new Set<string>();
+  if (primaryData) {
+    for (const d of primaryData.map.keys()) dateSet.add(d);
+  } else {
+    for (const v of fetched.values()) for (const d of v.map.keys()) dateSet.add(d);
+  }
+  const alignedDates = Array.from(dateSet).sort();
+
+  const series: MultiResponse['series'] = {};
+  for (const sym of uniqueSymbols) {
+    const item = fetched.get(sym);
+    if (!item) continue;
+    const closes: (number | null)[] = [];
+    let lastKnown: number | null = null;
+    for (const dt of alignedDates) {
+      const val = item.map.get(dt);
+      if (val !== undefined) {
+        lastKnown = val;
+        closes.push(val);
+      } else {
+        // Carry forward last known across holiday mismatches (e.g., NSE vs NYSE)
+        closes.push(lastKnown);
+      }
+    }
+    const logReturns: (number | null)[] = [null];
+    for (let i = 1; i < closes.length; i++) {
+      const p0 = closes[i - 1];
+      const p1 = closes[i];
+      if (p0 !== null && p1 !== null && p0 > 0 && p1 > 0) {
+        logReturns.push(Math.log(p1 / p0));
+      } else {
+        logReturns.push(null);
+      }
+    }
+    series[sym] = {
+      symbol: sym,
+      shortName: item.shortName,
+      currency: item.currency,
+      closes,
+      logReturns,
+      lastPrice: item.lastPrice,
+    };
+  }
+
+  const result: MultiResponse = {
+    primary,
+    symbols: uniqueSymbols.filter((s) => Boolean(series[s])),
+    alignedDates,
+    series,
+    provenance: 'LIVE',
+    fetchedAt: new Date().toISOString(),
+    warnings: warnings.length > 0 ? warnings : undefined,
+  };
+
+  return result;
+    },
+    { onHit: (cached) => ({ ...cached, provenance: 'CACHED' }) },
+  );
+  return value;
+}
+
+export async function searchTickers(query: string): Promise<SearchResult[]> {
+  const clean = query.trim().slice(0, 32);
+  if (!clean) return [];
+  const cacheKey = `search:${clean.toUpperCase()}`;
+  const cached = marketCache.get<SearchResult[]>(cacheKey);
+  if (cached !== undefined) return cached;
+
+  try {
+    const res = await yf.search(clean, { quotesCount: 10, newsCount: 0 });
+    const out: SearchResult[] = (res.quotes ?? [])
+      .filter((q) => 'symbol' in q && typeof q.symbol === 'string')
+      .map((q) => {
+        const rec = q as Record<string, unknown>;
+        return {
+          symbol: String(rec.symbol ?? ''),
+          shortName: String(rec.shortname ?? rec.longname ?? rec.symbol ?? ''),
+          exchange: String(rec.exchDisp ?? rec.exchange ?? ''),
+          quoteType: String(rec.quoteType ?? 'EQUITY'),
+        };
+      })
+      .slice(0, 10);
+    marketCache.set(cacheKey, out, 300_000);
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+const FACTOR_PROXY_SYMBOLS = ['SPY', 'IWM', 'IWB', 'IVE', 'IVW', 'MTUM', 'QUAL', 'USMV'] as const;
+
+export async function fetchFactors(
+  primary: string,
+  peers: string[],
+  range: Range,
+): Promise<FactorsResponse> {
+  const cleanPeers = Array.from(new Set([primary, ...peers.filter((p) => p !== primary)])).slice(0, 7);
+  const cacheKey = `factors:${primary}:${cleanPeers.join(',')}:${range}`;
+  const { value } = await marketCache.getOrFetch<FactorsResponse>(
+    cacheKey,
+    900_000,
+    async () => {
+
+  const allSeriesSymbols = Array.from(new Set([...FACTOR_PROXY_SYMBOLS, '^IRX', ...cleanPeers]));
+  const period1 = rangeToStartDate(range, '1d');
+  const warnings: string[] = [];
+
+  const priceMaps = new Map<string, { shortName: string; map: Map<string, number>; lastPrice: number | null; fiftyTwoWeekHigh: number | null }>();
+
+  // Fetch daily histories in parallel
+  await Promise.all(
+    allSeriesSymbols.map(async (sym) => {
+      try {
+        const ch = await yf.chart(sym, { period1, interval: '1d' });
+        const map = new Map<string, number>();
+        let lastPrice: number | null = null;
+        let maxHigh: number | null = null;
+        for (const q of ch.quotes ?? []) {
+          if (!q?.date) continue;
+          const val = sym === '^IRX'
+            ? q.close
+            : (typeof q.adjclose === 'number' && q.adjclose > 0 ? q.adjclose : q.close);
+          if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+            const dt = q.date.toISOString().slice(0, 10);
+            map.set(dt, val);
+            lastPrice = val;
+            if (sym !== '^IRX' && (maxHigh === null || val > maxHigh)) maxHigh = val;
+          }
+        }
+        const meta52 = toNum(ch.meta?.fiftyTwoWeekHigh);
+        if (map.size > 0) {
+          priceMaps.set(sym, {
+            shortName: ch.meta?.shortName || sym,
+            map,
+            lastPrice,
+            fiftyTwoWeekHigh: meta52 && meta52 > 0 ? meta52 : maxHigh,
+          });
+        } else {
+          warnings.push(`No factor/price series returned for ${sym}.`);
+        }
+      } catch {
+        warnings.push(`Failed to fetch daily series for ${sym}.`);
+      }
+    }),
+  );
+
+  // Align to primary trading calendar (fallback to SPY if primary missing)
+  const primaryData = priceMaps.get(primary) ?? priceMaps.get('SPY');
+  const dateSet = new Set<string>();
+  if (primaryData) {
+    for (const d of primaryData.map.keys()) dateSet.add(d);
+  } else {
+    for (const v of priceMaps.values()) for (const d of v.map.keys()) dateSet.add(d);
+  }
+  const alignedDates = Array.from(dateSet).sort();
+
+  const alignCloses = (sym: string): (number | null)[] => {
+    const entry = priceMaps.get(sym);
+    if (!entry) return alignedDates.map(() => null);
+    let lastKnown: number | null = null;
+    return alignedDates.map((dt) => {
+      const val = entry.map.get(dt);
+      if (val !== undefined) {
+        lastKnown = val;
+        return val;
+      }
+      return lastKnown;
+    });
+  };
+
+  const toLogReturns = (closes: (number | null)[]): (number | null)[] => {
+    const out: (number | null)[] = [null];
+    for (let i = 1; i < closes.length; i++) {
+      const p0 = closes[i - 1];
+      const p1 = closes[i];
+      if (p0 !== null && p1 !== null && p0 > 0 && p1 > 0) {
+        out.push(Math.log(p1 / p0));
+      } else {
+        out.push(null);
+      }
+    }
+    return out;
+  };
+
+  const closesMap: Record<string, (number | null)[]> = {};
+  for (const sym of [...FACTOR_PROXY_SYMBOLS, ...cleanPeers]) {
+    closesMap[sym] = alignCloses(sym);
+  }
+  const irxPctSeries = alignCloses('^IRX');
+
+  // Fetch fundamental quality/value/earnings snapshots for each peer in parallel
+  const fundMeta = new Map<string, { shortName?: string; roe: number | null; fcfYield: number | null; fiftyTwoWeekHigh: number | null; latestSurprisePct: number | null }>();
+  await Promise.allSettled(
+    cleanPeers.map(async (sym) => {
+      try {
+        const qs = (await yf.quoteSummary(sym, {
+          modules: ['price', 'summaryDetail', 'financialData', 'earningsHistory'],
+        })) as unknown as Record<string, unknown>;
+        const priceMod = (qs.price ?? {}) as Record<string, unknown>;
+        const detail = (qs.summaryDetail ?? {}) as Record<string, unknown>;
+        const fin = (qs.financialData ?? {}) as Record<string, unknown>;
+        const ehMod = (qs.earningsHistory ?? {}) as Record<string, unknown>;
+        const marketCap = toNum(priceMod.marketCap) ?? toNum(detail.marketCap);
+        const fcfTotal = toNum(fin.freeCashflow);
+        const fcfYield = marketCap && marketCap > 0 && fcfTotal !== null ? fcfTotal / marketCap : null;
+        const ehArr = (Array.isArray(ehMod.history) ? ehMod.history : []) as Record<string, unknown>[];
+        let latestSurprisePct: number | null = null;
+        for (let i = ehArr.length - 1; i >= 0; i--) {
+          const sp = toNum(ehArr[i]?.surprisePercent);
+          if (sp !== null) {
+            latestSurprisePct = sp;
+            break;
+          }
+        }
+        fundMeta.set(sym, {
+          shortName: typeof priceMod.shortName === 'string' ? priceMod.shortName : undefined,
+          roe: toNum(fin.returnOnEquity),
+          fcfYield,
+          fiftyTwoWeekHigh: toNum(detail.fiftyTwoWeekHigh),
+          latestSurprisePct,
+        });
+      } catch {
+        // Indices / ETFs may lack quoteSummary fundamentals; handled gracefully
+      }
+    }),
+  );
+
+  const peerSnapshots: PeerFactorSnapshot[] = cleanPeers.map((sym) => {
+    const pm = priceMaps.get(sym);
+    const fm = fundMeta.get(sym);
+    const closes = closesMap[sym] ?? alignedDates.map(() => null);
+    return {
+      symbol: sym,
+      shortName: fm?.shortName || pm?.shortName || sym,
+      lastPrice: pm?.lastPrice ?? null,
+      fiftyTwoWeekHigh: fm?.fiftyTwoWeekHigh ?? pm?.fiftyTwoWeekHigh ?? null,
+      roe: fm?.roe ?? null,
+      fcfYield: fm?.fcfYield ?? null,
+      latestSurprisePct: fm?.latestSurprisePct ?? null,
+      closes,
+      logReturns: toLogReturns(closes),
+    };
+  });
+
+  const result: FactorsResponse = {
+    primary,
+    peers: cleanPeers.filter((p) => p !== primary),
+    factorSymbols: [...FACTOR_PROXY_SYMBOLS],
+    alignedDates,
+    closesMap,
+    irxPctSeries,
+    peerSnapshots,
+    provenance: 'LIVE',
+    fetchedAt: new Date().toISOString(),
+    warnings: warnings.length > 0 ? warnings : undefined,
+  };
+
+  return result;
+    },
+    { onHit: (cached) => ({ ...cached, provenance: 'CACHED' }) },
+  );
+  return value;
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function shiftIsoDate(isoDate: string, daysDelta: number): Date {
+  const base = Date.parse(`${isoDate}T00:00:00Z`);
+  return new Date(base + daysDelta * 86400000);
+}
+
+/**
+ * Batch portfolio & historical crisis data fetcher for Workspace 12 (STRESS).
+ * Aligns daily adjusted closes over a configurable lookback window (default 5y)
+ * plus an optional historical crisis replay window with missing-symbol tracking
+ * for downstream OLS beta proxy backfilling.
+ */
+export async function fetchStressData(
+  rawSymbols: string[],
+  crisisWindow?: { start: string; end: string } | null,
+  rawLookbackYears = 5,
+): Promise<StressApiResponse> {
+  const cleanSymbols = Array.from(
+    new Set(rawSymbols.map((s) => sanitizeSymbol(s)).filter((s): s is string => s !== null)),
+  ).slice(0, 12);
+  if (cleanSymbols.length === 0) {
+    cleanSymbols.push('AAPL', 'QQQ', 'SPY');
+  }
+  const lookbackYears = Math.max(1, Math.min(10, Math.round(rawLookbackYears)));
+
+  const hasIndianTicker = cleanSymbols.some(
+    (s) => s.endsWith('.NS') || s.endsWith('.BO') || s === '^NSEI' || s === '^BSESN',
+  );
+  const macroSymbols = ['^GSPC', '^VIX', '^TNX', '^IRX', 'DX-Y.NYB'];
+  if (hasIndianTicker && !macroSymbols.includes('^NSEI')) macroSymbols.push('^NSEI');
+
+  const validCrisis =
+    crisisWindow &&
+    ISO_DATE_RE.test(crisisWindow.start) &&
+    ISO_DATE_RE.test(crisisWindow.end) &&
+    crisisWindow.start < crisisWindow.end
+      ? { start: crisisWindow.start, end: crisisWindow.end }
+      : null;
+
+  const sortedKeySyms = [...cleanSymbols].sort().join(',');
+  const crisisKey = validCrisis ? `${validCrisis.start}_${validCrisis.end}` : 'none';
+  const cacheKey = `stress:${sortedKeySyms}:${lookbackYears}y:${crisisKey}`;
+  const { value } = await marketCache.getOrFetch<StressApiResponse>(
+    cacheKey,
+    900_000,
+    async () => {
+
+  const warnings: string[] = [];
+  const rf = await getRiskFreeRate();
+  const allLookbackSyms = Array.from(new Set([...cleanSymbols, ...macroSymbols]));
+  const period1 = new Date();
+  period1.setFullYear(period1.getFullYear() - lookbackYears);
+
+  const lookbackMaps = new Map<string, Map<string, number>>();
+  const spots: Record<string, number> = {};
+  const dividendYields: Record<string, number> = {};
+
+  await Promise.all(
+    allLookbackSyms.map(async (sym) => {
+      try {
+        const ch = await yf.chart(sym, { period1, interval: '1d' });
+        const map = new Map<string, number>();
+        let lastVal = 0;
+        const isYield = sym === '^TNX' || sym === '^IRX';
+        for (const q of ch.quotes ?? []) {
+          if (!q?.date) continue;
+          const val = isYield
+            ? q.close
+            : (typeof q.adjclose === 'number' && q.adjclose > 0 ? q.adjclose : q.close);
+          if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+            const dt = q.date.toISOString().slice(0, 10);
+            map.set(dt, val);
+            lastVal = val;
+          }
+        }
+        if (map.size > 0) {
+          lookbackMaps.set(sym, map);
+          const metaSpot = toNum(ch.meta?.regularMarketPrice);
+          spots[sym] = metaSpot && metaSpot > 0 ? metaSpot : lastVal;
+        } else {
+          warnings.push(`No lookback bars returned for ${sym}.`);
+        }
+      } catch {
+        warnings.push(`Lookback fetch failed for ${sym}.`);
+      }
+    }),
+  );
+
+  // Align lookback calendar to ^GSPC (or union if ^GSPC missing)
+  const spxMap = lookbackMaps.get('^GSPC');
+  const dateSet = new Set<string>();
+  if (spxMap && spxMap.size > 20) {
+    for (const d of spxMap.keys()) dateSet.add(d);
+  } else {
+    for (const m of lookbackMaps.values()) for (const d of m.keys()) dateSet.add(d);
+  }
+  const lookbackDates = Array.from(dateSet).sort();
+  const lookbackReturnDates = lookbackDates.slice(1);
+
+  const lookbackReturns: Record<string, number[]> = {};
+  for (const sym of allLookbackSyms) {
+    const m = lookbackMaps.get(sym);
+    if (!m) continue;
+    let lastKnown: number | null = null;
+    const closes: (number | null)[] = lookbackDates.map((d) => {
+      const hit = m.get(d);
+      if (hit !== undefined && hit > 0) lastKnown = hit;
+      return lastKnown;
+    });
+    const rets: number[] = [];
+    for (let i = 1; i < closes.length; i++) {
+      const p0 = closes[i - 1];
+      const p1 = closes[i];
+      if (p0 !== null && p1 !== null && p0 > 0 && p1 > 0) {
+        rets.push(Math.log(p1 / p0));
+      } else {
+        rets.push(0);
+      }
+    }
+    lookbackReturns[sym] = rets;
+  }
+
+  // Best-effort front-month (preferring 21–60 DTE) ATM IV & dividend yield per book symbol
+  const atmIVs: Record<string, number> = {};
+  await Promise.allSettled(
+    cleanSymbols.map(async (sym) => {
+      if (sym.startsWith('^') || sym.includes('=')) {
+        atmIVs[sym] = sym === '^VIX' ? 0.65 : 0.16;
+        dividendYields[sym] = 0;
+        return;
+      }
+      try {
+        const opt = await yf.options(sym, {});
+        const quoteDiv = toNum((opt.quote as Record<string, unknown> | undefined)?.dividendYield);
+        dividendYields[sym] = quoteDiv !== null ? Math.max(0, Math.min(0.15, quoteDiv / 100)) : 0;
+        const spot = toNum(opt.quote?.regularMarketPrice) ?? spots[sym] ?? 0;
+        if (spot > 0 && !spots[sym]) spots[sym] = spot;
+
+        const exps = (opt.expirationDates ?? [])
+          .map((d) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d).slice(0, 10)))
+          .filter((s) => ISO_DATE_RE.test(s))
+          .sort();
+        const nowMs = Date.now();
+        const idealExp = exps.find((e) => {
+          const dte = (Date.parse(`${e}T00:00:00Z`) - nowMs) / 86400000;
+          return dte >= 21 && dte <= 60;
+        }) ?? exps.find((e) => (Date.parse(`${e}T00:00:00Z`) - nowMs) / 86400000 >= 7) ?? exps[0];
+
+        let chain = opt.options?.[0];
+        const firstIso = chain?.expirationDate instanceof Date ? chain.expirationDate.toISOString().slice(0, 10) : '';
+        if (idealExp && idealExp !== firstIso) {
+          const sub = await yf.options(sym, { date: new Date(`${idealExp}T00:00:00Z`) });
+          if (sub.options?.[0]) chain = sub.options[0];
+        }
+        const calls = chain?.calls ?? [];
+        if (calls.length > 0 && spot > 0) {
+          let bestIv = 0;
+          let bestDist = Infinity;
+          for (const c of calls) {
+            const k = Number(c.strike ?? 0);
+            const iv = Number(c.impliedVolatility ?? 0);
+            if (k > 0 && Number.isFinite(iv) && iv > 0.02 && iv < 3.5) {
+              const dist = Math.abs(k - spot);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestIv = iv;
+              }
+            }
+          }
+          if (bestIv > 0) atmIVs[sym] = bestIv;
+        }
+      } catch {
+        // Fallback below
+      }
+      if (!atmIVs[sym]) {
+        // Estimate trailing realized vol from lookback returns as sensible IV fallback
+        const rets = lookbackReturns[sym] ?? [];
+        const tail = rets.slice(-63).filter((r) => r !== 0);
+        if (tail.length >= 15) {
+          const mean = tail.reduce((a, b) => a + b, 0) / tail.length;
+          const v = tail.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, tail.length - 1);
+          atmIVs[sym] = Math.max(0.08, Math.min(1.5, Math.sqrt(v * 252) * 1.1));
+        } else {
+          atmIVs[sym] = 0.25;
+        }
+      }
+      if (dividendYields[sym] === undefined) dividendYields[sym] = 0;
+    }),
+  );
+
+  // Historical crisis window replay fetch
+  let crisisDates: string[] = [];
+  const crisisCloses: Record<string, (number | null)[]> = {};
+  const crisisReturns: Record<string, (number | null)[]> = {};
+  let crisisVix: (number | null)[] = [];
+  let crisisTnx: (number | null)[] = [];
+  const missingCrisisSymbols: string[] = [];
+
+  if (validCrisis) {
+    const crisisPeriod1 = shiftIsoDate(validCrisis.start, -7);
+    const crisisPeriod2 = shiftIsoDate(validCrisis.end, 3);
+    const crisisSyms = Array.from(new Set([...cleanSymbols, '^GSPC', '^VIX', '^TNX']));
+    const crisisMaps = new Map<string, Map<string, number>>();
+
+    await Promise.all(
+      crisisSyms.map(async (sym) => {
+        try {
+          const ch = await yf.chart(sym, {
+            period1: crisisPeriod1,
+            period2: crisisPeriod2,
+            interval: '1d',
+          });
+          const m = new Map<string, number>();
+          const isYieldOrVol = sym === '^VIX' || sym === '^TNX';
+          for (const q of ch.quotes ?? []) {
+            if (!q?.date) continue;
+            const val = isYieldOrVol
+              ? q.close
+              : (typeof q.adjclose === 'number' && q.adjclose > 0 ? q.adjclose : q.close);
+            if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+              const dt = q.date.toISOString().slice(0, 10);
+              if (dt >= validCrisis.start && dt <= validCrisis.end) {
+                m.set(dt, val);
+              }
+            }
+          }
+          if (m.size > 0) crisisMaps.set(sym, m);
+        } catch {
+          // Recorded in missingCrisisSymbols below
+        }
+      }),
+    );
+
+    const cAnchor = crisisMaps.get('^GSPC');
+    const cDateSet = new Set<string>();
+    if (cAnchor && cAnchor.size >= 5) {
+      for (const d of cAnchor.keys()) cDateSet.add(d);
+    } else {
+      for (const m of crisisMaps.values()) for (const d of m.keys()) cDateSet.add(d);
+    }
+    crisisDates = Array.from(cDateSet).sort();
+
+    const buildAligned = (sym: string): (number | null)[] => {
+      const m = crisisMaps.get(sym);
+      if (!m) return crisisDates.map(() => null);
+      let lastKnown: number | null = null;
+      return crisisDates.map((d) => {
+        const v = m.get(d);
+        if (v !== undefined && v > 0) lastKnown = v;
+        return lastKnown;
+      });
+    };
+
+    const toNullableLogReturns = (series: (number | null)[]): (number | null)[] => {
+      const out: (number | null)[] = [null];
+      for (let i = 1; i < series.length; i++) {
+        const p0 = series[i - 1];
+        const p1 = series[i];
+        out.push(p0 !== null && p1 !== null && p0 > 0 && p1 > 0 ? Math.log(p1 / p0) : null);
+      }
+      return out;
+    };
+
+    for (const sym of Array.from(new Set([...cleanSymbols, '^GSPC']))) {
+      const m = crisisMaps.get(sym);
+      const validBarsInWindow = m ? m.size : 0;
+      const aligned = buildAligned(sym);
+      crisisCloses[sym] = aligned;
+      crisisReturns[sym] = toNullableLogReturns(aligned);
+      // Require meaningful coverage (>= 5 bars & >= 50% of window if window > 10 days)
+      const minNeeded = Math.max(5, Math.floor(crisisDates.length * 0.5));
+      if (sym !== '^GSPC' && validBarsInWindow < minNeeded) {
+        missingCrisisSymbols.push(sym);
+      }
+    }
+
+    crisisVix = buildAligned('^VIX');
+    crisisTnx = buildAligned('^TNX');
+  }
+
+  const result: StressApiResponse = {
+    symbols: cleanSymbols,
+    macroSymbols,
+    spots,
+    atmIVs,
+    dividendYields,
+    riskFreeRate: rf,
+    lookbackDates,
+    lookbackReturns,
+    lookbackReturnDates,
+    crisisWindow: validCrisis,
+    crisisDates,
+    crisisCloses,
+    crisisReturns,
+    crisisVix,
+    crisisTnx,
+    missingCrisisSymbols,
+    provenance: 'LIVE',
+    fetchedAt: new Date().toISOString(),
+    warnings: warnings.length > 0 ? warnings : undefined,
+  };
+
+  return result;
+    },
+    { onHit: (cached) => ({ ...cached, provenance: 'CACHED' }) },
+  );
+  return value;
+}
+
+/**
+ * Fetches live quote ticks for a batch of sanitized symbols in a single upstream call.
+ * Used by the server-authoritative WebSocket tick hub (`/ws/ticks`).
+ */
+export async function fetchLiveQuotesBatch(rawSymbols: string[]): Promise<LiveTick[]> {
+  const clean = Array.from(
+    new Set(rawSymbols.map((s) => sanitizeSymbol(s)).filter((s): s is string => s !== null)),
+  ).slice(0, 20);
+  if (clean.length === 0) return [];
+
+  const nowMs = Date.now();
+  const res = await yf.quote(clean.length === 1 ? clean[0] : clean);
+  const quotes = Array.isArray(res) ? res : res ? [res] : [];
+  const ticks: LiveTick[] = [];
+
+  for (const q of quotes) {
+    if (!q || typeof q !== 'object') continue;
+    const rec = q as Record<string, unknown>;
+    const sym = sanitizeSymbol(rec.symbol);
+    const price = toNum(rec.regularMarketPrice);
+    if (!sym || price === null || price <= 0) continue;
+
+    const prevClose = toNum(rec.regularMarketPreviousClose) ?? price;
+    const change = toNum(rec.regularMarketChange) ?? price - prevClose;
+    const changePctRaw = toNum(rec.regularMarketChangePercent);
+    const changePct = changePctRaw !== null
+      ? changePctRaw / 100
+      : prevClose > 0
+        ? change / prevClose
+        : 0;
+    const volume = toNum(rec.regularMarketVolume) ?? 0;
+    const dayHigh = toNum(rec.regularMarketDayHigh) ?? price;
+    const dayLow = toNum(rec.regularMarketDayLow) ?? price;
+    const bid = toNum(rec.bid);
+    const ask = toNum(rec.ask);
+    const marketState = typeof rec.marketState === 'string' ? rec.marketState : 'UNKNOWN';
+    const rawTime = rec.regularMarketTime;
+    const quoteMs =
+      rawTime instanceof Date
+        ? rawTime.getTime()
+        : typeof rawTime === 'number' && Number.isFinite(rawTime)
+          ? rawTime > 1e12 ? rawTime : rawTime * 1000
+          : nowMs;
+
+    ticks.push({
+      symbol: sym,
+      price,
+      prevClose,
+      change,
+      changePct,
+      volume,
+      dayHigh,
+      dayLow,
+      bid: bid !== null && bid > 0 ? bid : null,
+      ask: ask !== null && ask > 0 ? ask : null,
+      marketState,
+      timestamp: quoteMs,
+      isoTime: new Date(quoteMs).toISOString(),
+      receivedAt: nowMs,
+    });
+  }
+
+  return ticks;
+}
+
+
+
