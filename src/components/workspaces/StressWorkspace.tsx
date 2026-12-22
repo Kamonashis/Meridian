@@ -8,6 +8,7 @@ import { ShockLab } from '../stress/ShockLab';
 import { CrisisReplay } from '../stress/CrisisReplay';
 import { BootstrapLab } from '../stress/BootstrapLab';
 import { EquationDrawer } from '../terminal/EquationDrawer';
+import { SegmentedControl } from '../ui/SegmentedControl';
 
 interface StressWorkspaceProps {
   theme: ThemeMode;
@@ -16,6 +17,12 @@ interface StressWorkspaceProps {
 }
 
 type StressTab = 'shock' | 'crisis' | 'bootstrap';
+
+const STRESS_TABS: { value: StressTab; label: string }[] = [
+  { value: 'shock', label: 'A. Shock & Corr Lab' },
+  { value: 'crisis', label: 'B. Crisis Replay' },
+  { value: 'bootstrap', label: 'C. Block Bootstrap' },
+];
 
 export const StressWorkspace: React.FC<StressWorkspaceProps> = ({
   theme,
@@ -75,7 +82,7 @@ export const StressWorkspace: React.FC<StressWorkspaceProps> = ({
   ];
 
   return (
-    <div className="flex flex-col min-w-0 pb-4">
+    <div className="flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
       <BookManager
         positions={positions}
         telemetry={telemetry}
@@ -98,65 +105,52 @@ export const StressWorkspace: React.FC<StressWorkspaceProps> = ({
       />
 
       {stressError && (
-        <div className="mx-2 mt-2 flex items-center gap-2 border border-[var(--accent-rose)]/50 bg-[var(--accent-rose)]/10 px-3 py-1.5 text-[11px] font-mono text-[var(--accent-rose)]">
+        <div className="flex items-center gap-2 bg-[var(--neg-soft)] px-3 py-1.5 text-[11px] font-mono text-[var(--neg)]">
           <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
           <span>{stressError}</span>
         </div>
       )}
 
       {/* Sub-View Switcher */}
-      <div className="px-2 pt-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1 border t-border t-surface-alt p-0.5">
-          {([
-            ['shock', 'A. Shock & Corr Lab'],
-            ['crisis', 'B. Crisis Replay'],
-            ['bootstrap', 'C. Block Bootstrap'],
-          ] as [StressTab, string][]).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setSubTab(id)}
-              className={`num px-3 py-1.5 text-[11px] font-medium cursor-pointer transition-colors ${
-                subTab === id
-                  ? 'bg-[var(--accent-amber)] text-slate-950 font-semibold'
-                  : 't-text-muted hover:t-text'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-panel)] px-3 py-1.5 min-h-[36px]">
+        <div className="overflow-x-auto max-w-full">
+          <SegmentedControl
+            options={STRESS_TABS}
+            value={subTab}
+            onChange={setSubTab}
+            size="sm"
+            ariaLabel="Stress testing modules"
+          />
         </div>
 
         {stressLoading && (
-          <div className="flex items-center gap-1.5 text-[10px] font-mono t-text-muted">
-            <RefreshCw className="h-3 w-3 animate-spin text-[var(--accent-amber)]" />
+          <div className="flex items-center gap-1.5 text-[10px] font-mono text-[var(--text-muted)]">
+            <RefreshCw className="h-3 w-3 animate-spin text-[var(--accent-primary)]" />
             <span>Syncing portfolio lookback & crisis series...</span>
           </div>
         )}
       </div>
 
-      <div className="p-2 flex flex-col gap-2">
-        {subTab === 'shock' && (
-          <ShockLab positions={positions} stressData={stressData} theme={theme} />
-        )}
-        {subTab === 'crisis' && (
-          <CrisisReplay
-            positions={positions}
-            stressData={stressData}
-            stressLoading={stressLoading}
-            activeCrisisId={activeCrisisId}
-            customWindow={customCrisisWindow}
-            onSelectCrisis={setCrisisSelection}
-            theme={theme}
-          />
-        )}
-        {subTab === 'bootstrap' && (
-          <BootstrapLab positions={positions} stressData={stressData} theme={theme} />
-        )}
+      {subTab === 'shock' && (
+        <ShockLab positions={positions} stressData={stressData} theme={theme} />
+      )}
+      {subTab === 'crisis' && (
+        <CrisisReplay
+          positions={positions}
+          stressData={stressData}
+          stressLoading={stressLoading}
+          activeCrisisId={activeCrisisId}
+          customWindow={customCrisisWindow}
+          onSelectCrisis={setCrisisSelection}
+          theme={theme}
+        />
+      )}
+      {subTab === 'bootstrap' && (
+        <BootstrapLab positions={positions} stressData={stressData} theme={theme} />
+      )}
 
-        <div className="border t-border t-surface">
-          <EquationDrawer equations={equations} />
-        </div>
+      <div className="bg-[var(--bg-panel)]">
+        <EquationDrawer equations={equations} />
       </div>
     </div>
   );

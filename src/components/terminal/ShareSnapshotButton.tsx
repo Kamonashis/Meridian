@@ -59,14 +59,14 @@ export const ShareSnapshotButton: React.FC = () => {
       onClick={handleShare}
       data-testid="share-snapshot-button"
       title="Copy shareable workspace snapshot URL (under 2,000 chars)"
-      className={`flex items-center gap-1 h-8 rounded border px-2 font-mono text-[10px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+      className={`flex items-center gap-1 h-[26px] rounded-[3px] border px-2 font-mono text-[10px] font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
         copied
-          ? 'border-[var(--accent-emerald)] bg-[var(--accent-emerald)]/15 text-[var(--accent-emerald)]'
-          : 't-border t-surface-alt t-text-secondary hover:t-text hover:border-[var(--accent-cyan)]'
+          ? 'border-[var(--pos)]/50 bg-[var(--pos-soft)] text-[var(--pos)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]'
       }`}
     >
       {copied ? <Check className="h-3 w-3 shrink-0" /> : <Link2 className="h-3 w-3 shrink-0" />}
-      <span className="hidden md:inline">{copied ? 'Copied' : 'Share'}</span>
+      <span className="hidden md:inline">{copied ? 'Copied' : 'Share Link'}</span>
     </button>
   );
 };

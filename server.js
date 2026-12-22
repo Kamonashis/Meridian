@@ -8,6 +8,48 @@ import { fileURLToPath } from "url";
 import YahooFinance from "yahoo-finance2";
 
 // src/lib/quant/stats.ts
+var EPS = 1e-12;
+function isFiniteNum(v) {
+  return typeof v === "number" && Number.isFinite(v);
+}
+function cleanNumbers(arr) {
+  return arr.filter((v) => Number.isFinite(v));
+}
+function clampVariance(v) {
+  return Number.isFinite(v) && v > EPS ? v : EPS;
+}
+function mean(arr) {
+  const valid = cleanNumbers(arr);
+  if (valid.length === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < valid.length; i++) sum += valid[i];
+  return sum / valid.length;
+}
+function variance(arr, ddof = 1) {
+  const valid = cleanNumbers(arr);
+  const n = valid.length;
+  if (n <= ddof) return EPS;
+  const mu = mean(valid);
+  let ss = 0;
+  for (let i = 0; i < n; i++) {
+    const d = valid[i] - mu;
+    ss += d * d;
+  }
+  return clampVariance(ss / (n - ddof));
+}
+function stdDev(arr, ddof = 1) {
+  return Math.sqrt(variance(arr, ddof));
+}
+function quantile(sorted, p) {
+  const n = sorted.length;
+  if (n === 0) return 0;
+  const clamped = Math.max(0, Math.min(1, p));
+  const idx = clamped * (n - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  const frac = idx - lo;
+  return sorted[lo] * (1 - frac) + sorted[hi] * frac;
+}
 function normalPdf(x) {
   return Math.exp(-0.5 * x * x) / Math.sqrt(2 * Math.PI);
 }
@@ -23,6 +65,91 @@ function normalCdf(x) {
   const t = 1 / (1 + p * absX);
   const y = 1 - ((((a5 * t + a4) * t + a3) * t + a2) * t + a1) * t * Math.exp(-absX * absX);
   return 0.5 * (1 + sign * y);
+}
+function normalInvCdf(p) {
+  if (p <= 0) return -8.5;
+  if (p >= 1) return 8.5;
+  const a = [
+    -39.69683028665376,
+    220.9460984245205,
+    -275.9285104469687,
+    138.357751867269,
+    -30.66479806614716,
+    2.506628277459239
+  ];
+  const b = [
+    -54.47609879822406,
+    161.5858368580409,
+    -155.6989798598866,
+    66.80131188771972,
+    -13.28068155288572
+  ];
+  const c = [
+    -0.007784894002430293,
+    -0.3223964580411365,
+    -2.400758277161838,
+    -2.549732539343734,
+    4.374664141464968,
+    2.938163982698783
+  ];
+  const d = [
+    0.007784695709041462,
+    0.3224671290700398,
+    2.445134137142996,
+    3.754408661907416
+  ];
+  const pLow = 0.02425;
+  const pHigh = 1 - pLow;
+  if (p < pLow) {
+    const q2 = Math.sqrt(-2 * Math.log(p));
+    return (((((c[0] * q2 + c[1]) * q2 + c[2]) * q2 + c[3]) * q2 + c[4]) * q2 + c[5]) / ((((d[0] * q2 + d[1]) * q2 + d[2]) * q2 + d[3]) * q2 + 1);
+  }
+  if (p <= pHigh) {
+    const q2 = p - 0.5;
+    const r = q2 * q2;
+    return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q2 / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+  }
+  const q = Math.sqrt(-2 * Math.log(1 - p));
+  return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1);
+}
+function computeRollingBetaAlpha(assetReturns, benchReturns, window = 63, periodsPerYear = 252) {
+  const n = Math.min(assetReturns.length, benchReturns.length);
+  const beta = new Array(n).fill(null);
+  const alphaAnnualized = new Array(n).fill(null);
+  const rSquared = new Array(n).fill(null);
+  for (let i = window - 1; i < n; i++) {
+    const xs = [];
+    const ys = [];
+    for (let t = i - window + 1; t <= i; t++) {
+      const a = assetReturns[t];
+      const b = benchReturns[t];
+      if (isFiniteNum(a) && isFiniteNum(b)) {
+        ys.push(a);
+        xs.push(b);
+      }
+    }
+    if (xs.length < Math.floor(window * 0.6)) continue;
+    const mx = mean(xs);
+    const my = mean(ys);
+    let cov = 0;
+    let varX = 0;
+    let varY = 0;
+    for (let j = 0; j < xs.length; j++) {
+      const dx = xs[j] - mx;
+      const dy = ys[j] - my;
+      cov += dx * dy;
+      varX += dx * dx;
+      varY += dy * dy;
+    }
+    if (varX < EPS) continue;
+    const bVal = cov / varX;
+    const aVal = (my - bVal * mx) * periodsPerYear;
+    const r2 = varY > EPS ? cov * cov / (varX * varY) : 0;
+    beta[i] = bVal;
+    alphaAnnualized[i] = aVal;
+    rSquared[i] = Math.max(0, Math.min(1, r2));
+  }
+  return { beta, alphaAnnualized, rSquared };
 }
 
 // src/lib/quant/options.ts
@@ -68,21 +195,21 @@ function solveImpliedVolatility(type, marketPrice, S, K, T, r, q = 0) {
   const intrinsic = type === "call" ? Math.max(0, S * Math.exp(-q * T) - K * Math.exp(-r * T)) : Math.max(0, K * Math.exp(-r * T) - S * Math.exp(-q * T));
   if (marketPrice < intrinsic - 0.01) return null;
   let vol = 0.3;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 50; i++) {
     const g = blackScholesGreeks(type, S, K, T, r, vol, q);
     const diff = g.price - marketPrice;
-    if (Math.abs(diff) < 1e-5) return Math.max(0.01, Math.min(4, vol));
-    if (g.vega < 1e-6) break;
+    if (Math.abs(diff) < 1e-10) return Math.max(5e-3, Math.min(5, vol));
+    if (g.vega < 1e-12) break;
     const next = vol - diff / g.vega;
     if (next <= 5e-3 || next >= 5) break;
     vol = next;
   }
   let lo = 5e-3;
-  let hi = 4;
-  for (let i = 0; i < 45; i++) {
+  let hi = 5;
+  for (let i = 0; i < 80; i++) {
     const mid = 0.5 * (lo + hi);
     const price = blackScholesGreeks(type, S, K, T, r, mid, q).price;
-    if (Math.abs(price - marketPrice) < 1e-4) return mid;
+    if (Math.abs(price - marketPrice) < 1e-11 || hi - lo < 1e-8) return mid;
     if (price < marketPrice) lo = mid;
     else hi = mid;
   }
@@ -93,6 +220,973 @@ function timeToExpiryYears(expirationIso, nowMs = Date.now()) {
   if (!Number.isFinite(expMs)) return 30 / 365;
   const days = (expMs - nowMs) / (1e3 * 60 * 60 * 24);
   return Math.max(1 / 365, days / 365);
+}
+function computeGEXAndSkew(calls, puts, spot, T, r = 0.043, q = 0) {
+  const strikeMap = /* @__PURE__ */ new Map();
+  for (const c of calls) {
+    if (!Number.isFinite(c.strike) || c.strike <= 0) continue;
+    const entry = strikeMap.get(c.strike) ?? {};
+    entry.call = c;
+    strikeMap.set(c.strike, entry);
+  }
+  for (const p of puts) {
+    if (!Number.isFinite(p.strike) || p.strike <= 0) continue;
+    const entry = strikeMap.get(p.strike) ?? {};
+    entry.put = p;
+    strikeMap.set(p.strike, entry);
+  }
+  const strikes = Array.from(strikeMap.keys()).sort((a, b) => a - b);
+  const rows = [];
+  let totalCallOI = 0;
+  let totalPutOI = 0;
+  let totalNetGEX = 0;
+  let callWall = null;
+  let maxCallGEX = -Infinity;
+  let putWall = null;
+  let minPutGEX = Infinity;
+  let atmDiff = Infinity;
+  let atmIV = 0.25;
+  const callDeltas = [];
+  const putDeltas = [];
+  for (const strike of strikes) {
+    const entry = strikeMap.get(strike);
+    const c = entry.call;
+    const p = entry.put;
+    const cIV = c && c.impliedVolatility > 0.01 && c.impliedVolatility < 4 ? c.impliedVolatility : 0;
+    const pIV = p && p.impliedVolatility > 0.01 && p.impliedVolatility < 4 ? p.impliedVolatility : 0;
+    const refIV = cIV || pIV || 0.25;
+    const cg = blackScholesGreeks("call", spot, strike, T, r, cIV || refIV, q);
+    const pg = blackScholesGreeks("put", spot, strike, T, r, pIV || refIV, q);
+    const callOI = Math.max(0, c?.openInterest ?? 0);
+    const putOI = Math.max(0, p?.openInterest ?? 0);
+    totalCallOI += callOI;
+    totalPutOI += putOI;
+    const callGEX = callOI * cg.gamma * 100 * spot * spot * 0.01 / 1e6;
+    const putGEX = -(putOI * pg.gamma * 100 * spot * spot * 0.01) / 1e6;
+    const netGEX = callGEX + putGEX;
+    totalNetGEX += netGEX;
+    if (callGEX > maxCallGEX && callOI > 0) {
+      maxCallGEX = callGEX;
+      callWall = strike;
+    }
+    if (putGEX < minPutGEX && putOI > 0) {
+      minPutGEX = putGEX;
+      putWall = strike;
+    }
+    const diff = Math.abs(strike - spot);
+    if (diff < atmDiff && (cIV > 0 || pIV > 0)) {
+      atmDiff = diff;
+      atmIV = cIV > 0 && pIV > 0 ? 0.5 * (cIV + pIV) : refIV;
+    }
+    if (cIV > 0.02 && cIV < 2.5) callDeltas.push({ delta: cg.delta, iv: cIV });
+    if (pIV > 0.02 && pIV < 2.5) putDeltas.push({ delta: Math.abs(pg.delta), iv: pIV });
+    rows.push({
+      strike,
+      callOI,
+      putOI,
+      callIV: cIV,
+      putIV: pIV,
+      callGamma: cg.gamma,
+      putGamma: pg.gamma,
+      callDelta: cg.delta,
+      putDelta: pg.delta,
+      callGEX,
+      putGEX,
+      netGEX,
+      cumNetGEX: 0
+    });
+  }
+  let cum = 0;
+  let zeroGammaFlip = null;
+  for (let i = 0; i < rows.length; i++) {
+    cum += rows[i].netGEX;
+    rows[i].cumNetGEX = cum;
+    if (i > 0 && zeroGammaFlip === null) {
+      const prev = rows[i - 1].cumNetGEX;
+      if (prev < 0 && cum >= 0 || prev > 0 && cum <= 0) {
+        const w = Math.abs(prev) / Math.max(Math.abs(prev) + Math.abs(cum), 1e-9);
+        zeroGammaFlip = rows[i - 1].strike + w * (rows[i].strike - rows[i - 1].strike);
+      }
+    }
+  }
+  const interpDelta = (pts, target) => {
+    const s = pts.sort((a, b) => a.delta - b.delta);
+    if (s.length < 2) return null;
+    for (let i = 1; i < s.length; i++) {
+      if (s[i - 1].delta <= target && s[i].delta >= target) {
+        const w = (target - s[i - 1].delta) / Math.max(s[i].delta - s[i - 1].delta, 1e-6);
+        return s[i - 1].iv + w * (s[i].iv - s[i - 1].iv);
+      }
+    }
+    return null;
+  };
+  const c25 = interpDelta(callDeltas, 0.25);
+  const p25 = interpDelta(putDeltas, 0.25);
+  const skew25Delta = c25 !== null && p25 !== null ? p25 - c25 : null;
+  return {
+    rows,
+    totalNetGEX,
+    callWall,
+    putWall,
+    zeroGammaFlip,
+    atmIV,
+    skew25Delta,
+    putCallOIRatio: totalCallOI > 0 ? totalPutOI / totalCallOI : 0
+  };
+}
+
+// src/lib/quant/credit.ts
+function normalizeYahooYieldSeries(raw) {
+  const valid = raw.filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0);
+  if (valid.length === 0) return raw.map(() => null);
+  const sorted = [...valid].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)];
+  const divisor = median > 25 ? 1e3 : median > 0.35 ? 100 : 1;
+  return raw.map(
+    (v) => typeof v === "number" && Number.isFinite(v) && v >= 0 ? v / divisor : null
+  );
+}
+
+// src/lib/quant/volatility.ts
+var EPS2 = 1e-12;
+var ANN = 252;
+function closeToCloseVol(closes, window = 21, periodsPerYear = ANN) {
+  const n = closes.length;
+  const out = new Array(n).fill(null);
+  const rets = [NaN];
+  for (let i = 1; i < n; i++) {
+    rets.push(closes[i - 1] > 0 && closes[i] > 0 ? Math.log(closes[i] / closes[i - 1]) : NaN);
+  }
+  for (let i = window; i < n; i++) {
+    const slice = rets.slice(i - window + 1, i + 1).filter(Number.isFinite);
+    if (slice.length < Math.max(4, Math.floor(window * 0.7))) continue;
+    const mu = mean(slice);
+    let ss = 0;
+    for (const r of slice) ss += (r - mu) * (r - mu);
+    out[i] = Math.sqrt(clampVariance(ss / (slice.length - 1)) * periodsPerYear);
+  }
+  return out;
+}
+function fitGarch11(returns, periodsPerYear = ANN) {
+  const n = returns.length;
+  const clean = returns.map((r) => isFiniteNum(r) ? r : 0);
+  const valid = cleanNumbers(returns);
+  if (valid.length < 25) {
+    const fallbackVar = clampVariance(valid.length > 1 ? valid.reduce((a, b) => a + b * b, 0) / valid.length : 2e-4);
+    const ann = Math.sqrt(fallbackVar * periodsPerYear);
+    return {
+      omega: fallbackVar * 0.05,
+      alpha: 0.08,
+      beta: 0.87,
+      persistence: 0.95,
+      unconditionalVol: ann,
+      halfLifeDays: Math.log(0.5) / Math.log(0.95),
+      logLik: 0,
+      aic: 0,
+      series: new Array(n).fill(ann),
+      converged: false
+    };
+  }
+  const mu = mean(valid);
+  const eps = clean.map((r) => r - mu);
+  const sampleVar = clampVariance(valid.reduce((s, r) => s + (r - mu) * (r - mu), 0) / valid.length);
+  const negLogLik = (params) => {
+    const [alpha2, beta2, omegaRatio] = params;
+    if (alpha2 < 1e-3 || beta2 < 0.01 || alpha2 + beta2 >= 0.998 || omegaRatio < 1e-4) {
+      return 1e12;
+    }
+    const omega2 = omegaRatio * sampleVar;
+    let h2 = sampleVar;
+    let nll = 0;
+    for (let i = 0; i < n; i++) {
+      if (i > 0) {
+        h2 = omega2 + alpha2 * eps[i - 1] * eps[i - 1] + beta2 * h2;
+      }
+      if (!Number.isFinite(h2) || h2 <= EPS2) h2 = EPS2;
+      nll += 0.5 * (Math.log(h2) + eps[i] * eps[i] / h2);
+    }
+    return Number.isFinite(nll) ? nll : 1e12;
+  };
+  let bestParams = [0.08, 0.88, 0.04];
+  let bestNll = negLogLik(bestParams);
+  const alphas = [0.03, 0.06, 0.1, 0.15, 0.22];
+  const betas = [0.7, 0.8, 0.85, 0.9, 0.93];
+  for (const a of alphas) {
+    for (const b of betas) {
+      if (a + b >= 0.995) continue;
+      const omRatio2 = Math.max(5e-3, 1 - a - b);
+      const val = negLogLik([a, b, omRatio2]);
+      if (val < bestNll) {
+        bestNll = val;
+        bestParams = [a, b, omRatio2];
+      }
+    }
+  }
+  const simplex = [
+    { p: [...bestParams], f: bestNll },
+    { p: [Math.min(0.4, bestParams[0] + 0.03), bestParams[1], bestParams[2]], f: 0 },
+    { p: [bestParams[0], Math.min(0.96, bestParams[1] + 0.03), bestParams[2]], f: 0 },
+    { p: [bestParams[0], bestParams[1], bestParams[2] * 1.4], f: 0 }
+  ];
+  for (let i = 1; i < simplex.length; i++) simplex[i].f = negLogLik(simplex[i].p);
+  for (let iter = 0; iter < 120; iter++) {
+    simplex.sort((x, y) => x.f - y.f);
+    if (Math.abs(simplex[3].f - simplex[0].f) < 1e-6) break;
+    const centroid = [
+      (simplex[0].p[0] + simplex[1].p[0] + simplex[2].p[0]) / 3,
+      (simplex[0].p[1] + simplex[1].p[1] + simplex[2].p[1]) / 3,
+      (simplex[0].p[2] + simplex[1].p[2] + simplex[2].p[2]) / 3
+    ];
+    const reflect = [
+      centroid[0] + (centroid[0] - simplex[3].p[0]),
+      centroid[1] + (centroid[1] - simplex[3].p[1]),
+      centroid[2] + (centroid[2] - simplex[3].p[2])
+    ];
+    const fr = negLogLik(reflect);
+    if (fr < simplex[2].f && fr >= simplex[0].f) {
+      simplex[3] = { p: reflect, f: fr };
+    } else if (fr < simplex[0].f) {
+      const expand = [
+        centroid[0] + 2 * (reflect[0] - centroid[0]),
+        centroid[1] + 2 * (reflect[1] - centroid[1]),
+        centroid[2] + 2 * (reflect[2] - centroid[2])
+      ];
+      const fe = negLogLik(expand);
+      simplex[3] = fe < fr ? { p: expand, f: fe } : { p: reflect, f: fr };
+    } else {
+      const contract = [
+        centroid[0] + 0.5 * (simplex[3].p[0] - centroid[0]),
+        centroid[1] + 0.5 * (simplex[3].p[1] - centroid[1]),
+        centroid[2] + 0.5 * (simplex[3].p[2] - centroid[2])
+      ];
+      const fc = negLogLik(contract);
+      if (fc < simplex[3].f) {
+        simplex[3] = { p: contract, f: fc };
+      } else {
+        for (let i = 1; i < 4; i++) {
+          simplex[i].p = [
+            simplex[0].p[0] + 0.5 * (simplex[i].p[0] - simplex[0].p[0]),
+            simplex[0].p[1] + 0.5 * (simplex[i].p[1] - simplex[0].p[1]),
+            simplex[0].p[2] + 0.5 * (simplex[i].p[2] - simplex[0].p[2])
+          ];
+          simplex[i].f = negLogLik(simplex[i].p);
+        }
+      }
+    }
+  }
+  simplex.sort((x, y) => x.f - y.f);
+  const [alpha, beta, omRatio] = simplex[0].p;
+  const omega = Math.max(EPS2, omRatio * sampleVar);
+  const persistence = Math.min(0.999, alpha + beta);
+  const uncondVar = clampVariance(omega / Math.max(1 - persistence, 2e-3));
+  const halfLife = persistence < 0.999 && persistence > 0 ? Math.log(0.5) / Math.log(persistence) : 999;
+  const series = new Array(n).fill(null);
+  let h = sampleVar;
+  for (let i = 0; i < n; i++) {
+    if (i > 0) h = clampVariance(omega + alpha * eps[i - 1] * eps[i - 1] + beta * h);
+    series[i] = Math.sqrt(h * periodsPerYear);
+  }
+  const logLik = -(simplex[0].f + 0.5 * n * Math.log(2 * Math.PI));
+  const aic = 2 * 3 - 2 * logLik;
+  return {
+    omega,
+    alpha,
+    beta,
+    persistence,
+    unconditionalVol: Math.sqrt(uncondVar * periodsPerYear),
+    halfLifeDays: Math.max(0.5, Math.min(999, halfLife)),
+    logLik,
+    aic,
+    series,
+    converged: simplex[0].f < 1e10
+  };
+}
+function classifyVolatilityRegimes(volSeries) {
+  const validIdx = [];
+  const logVols = [];
+  for (let i = 0; i < volSeries.length; i++) {
+    const v = volSeries[i];
+    if (v !== null && Number.isFinite(v) && v > 1e-6) {
+      validIdx.push(i);
+      logVols.push(Math.log(v));
+    }
+  }
+  const regimes = new Array(volSeries.length).fill(null);
+  if (logVols.length < 20) {
+    return {
+      regimes,
+      means: [0.15, 0.25, 0.4],
+      stds: [0.05, 0.05, 0.1],
+      weights: [0.33, 0.34, 0.33],
+      thresholds: [0.2, 0.32],
+      counts: [0, 0, 0]
+    };
+  }
+  const sorted = [...logVols].sort((a, b) => a - b);
+  let mu = [quantile(sorted, 0.2), quantile(sorted, 0.5), quantile(sorted, 0.85)];
+  const globalStd = Math.max(
+    Math.sqrt(clampVariance(logVols.reduce((s, x) => s + Math.pow(x - mean(logVols), 2), 0) / logVols.length)),
+    0.05
+  );
+  let sig = [globalStd * 0.5, globalStd * 0.5, globalStd * 0.7];
+  let w = [0.3, 0.45, 0.25];
+  const m = logVols.length;
+  const resp = Array.from({ length: m }, () => [0, 0, 0]);
+  for (let iter = 0; iter < 25; iter++) {
+    for (let i = 0; i < m; i++) {
+      let sum = 0;
+      for (let k = 0; k < 3; k++) {
+        const z = (logVols[i] - mu[k]) / Math.max(sig[k], 0.02);
+        const p = w[k] * Math.exp(-0.5 * z * z) / Math.max(sig[k], 0.02);
+        resp[i][k] = p;
+        sum += p;
+      }
+      if (sum < EPS2) {
+        resp[i] = [1 / 3, 1 / 3, 1 / 3];
+      } else {
+        resp[i][0] /= sum;
+        resp[i][1] /= sum;
+        resp[i][2] /= sum;
+      }
+    }
+    for (let k = 0; k < 3; k++) {
+      let nk = 0;
+      let sumX = 0;
+      for (let i = 0; i < m; i++) {
+        nk += resp[i][k];
+        sumX += resp[i][k] * logVols[i];
+      }
+      nk = Math.max(nk, 1e-3);
+      w[k] = nk / m;
+      mu[k] = sumX / nk;
+      let sumV = 0;
+      for (let i = 0; i < m; i++) {
+        sumV += resp[i][k] * (logVols[i] - mu[k]) * (logVols[i] - mu[k]);
+      }
+      sig[k] = Math.max(0.04, Math.sqrt(sumV / nk));
+    }
+  }
+  const order = [0, 1, 2].sort((a, b) => mu[a] - mu[b]);
+  const counts = [0, 0, 0];
+  for (let i = 0; i < m; i++) {
+    let bestState = 0;
+    let bestR = -1;
+    for (let s = 0; s < 3; s++) {
+      const k = order[s];
+      if (resp[i][k] > bestR) {
+        bestR = resp[i][k];
+        bestState = s;
+      }
+    }
+    regimes[validIdx[i]] = bestState;
+    counts[bestState]++;
+  }
+  const sMu = [Math.exp(mu[order[0]]), Math.exp(mu[order[1]]), Math.exp(mu[order[2]])];
+  const sSig = [sig[order[0]], sig[order[1]], sig[order[2]]];
+  const sW = [w[order[0]], w[order[1]], w[order[2]]];
+  return {
+    regimes,
+    means: sMu,
+    stds: sSig,
+    weights: sW,
+    thresholds: [Math.sqrt(sMu[0] * sMu[1]), Math.sqrt(sMu[1] * sMu[2])],
+    counts
+  };
+}
+
+// src/lib/quant/evt.ts
+var EPS3 = 1e-12;
+function fitGPD(losses, thresholdQuantile = 0.95) {
+  const valid = cleanNumbers(losses);
+  const nTotal = valid.length;
+  if (nTotal < 20) {
+    return {
+      threshold: 0,
+      thresholdQuantile,
+      nTotal,
+      nExceed: 0,
+      xi: 0.1,
+      beta: 0.01,
+      logLik: 0,
+      method: "PWM-MLE",
+      exceedances: [],
+      empiricalSurvival: [],
+      fittedSurvival: []
+    };
+  }
+  const sortedAll = [...valid].sort((a, b) => a - b);
+  const u = quantile(sortedAll, thresholdQuantile);
+  const exceedances = sortedAll.filter((x) => x > u).map((x) => x - u);
+  const k = exceedances.length;
+  if (k < 8) {
+    const mu = Math.max(mean(exceedances), 1e-4);
+    return {
+      threshold: u,
+      thresholdQuantile,
+      nTotal,
+      nExceed: k,
+      xi: 0.05,
+      beta: mu,
+      logLik: 0,
+      method: "PWM-MLE",
+      exceedances,
+      empiricalSurvival: exceedances.map((_, i) => 1 - (i + 0.5) / Math.max(1, k)),
+      fittedSurvival: exceedances.map((y) => Math.exp(-y / mu))
+    };
+  }
+  let b0 = 0;
+  let b1 = 0;
+  for (let i = 0; i < k; i++) {
+    b0 += exceedances[i];
+    b1 += exceedances[i] * ((k - 1 - i) / Math.max(1, k - 1));
+  }
+  b0 /= k;
+  b1 /= k;
+  const denom = Math.max(b0 - 2 * b1, 1e-8);
+  let xiInit = Math.max(-0.4, Math.min(0.8, 2 - b0 / denom));
+  let betaInit = Math.max(1e-6, 2 * b0 * b1 / denom);
+  const negLogLik = (xi2, beta2) => {
+    if (beta2 <= 1e-7 || xi2 < -0.49 || xi2 > 1.2) return 1e12;
+    let nll = 0;
+    if (Math.abs(xi2) < 1e-5) {
+      for (let i = 0; i < k; i++) {
+        nll += Math.log(beta2) + exceedances[i] / beta2;
+      }
+      return nll;
+    }
+    for (let i = 0; i < k; i++) {
+      const z = 1 + xi2 * exceedances[i] / beta2;
+      if (z <= 1e-8) return 1e12;
+      nll += Math.log(beta2) + (1 + 1 / xi2) * Math.log(z);
+    }
+    return Number.isFinite(nll) ? nll : 1e12;
+  };
+  const runNelderMead = (startXi, startBeta) => {
+    const simplex = [
+      { x: startXi, b: startBeta, f: negLogLik(startXi, startBeta) },
+      { x: Math.min(0.95, startXi + 0.08), b: startBeta, f: 0 },
+      { x: startXi, b: startBeta * 1.15, f: 0 }
+    ];
+    simplex[1].f = negLogLik(simplex[1].x, simplex[1].b);
+    simplex[2].f = negLogLik(simplex[2].x, simplex[2].b);
+    for (let iter = 0; iter < 200; iter++) {
+      simplex.sort((a, c) => a.f - c.f);
+      if (Math.abs(simplex[2].f - simplex[0].f) < 1e-9) break;
+      const cx = (simplex[0].x + simplex[1].x) / 2;
+      const cb = (simplex[0].b + simplex[1].b) / 2;
+      const rx = cx + (cx - simplex[2].x);
+      const rb = cb + (cb - simplex[2].b);
+      const fr = negLogLik(rx, rb);
+      if (fr < simplex[1].f && fr >= simplex[0].f) {
+        simplex[2] = { x: rx, b: rb, f: fr };
+      } else if (fr < simplex[0].f) {
+        const ex = cx + 2 * (rx - cx);
+        const eb = cb + 2 * (rb - cb);
+        const fe = negLogLik(ex, eb);
+        simplex[2] = fe < fr ? { x: ex, b: eb, f: fe } : { x: rx, b: rb, f: fr };
+      } else {
+        const kx = cx + 0.5 * (simplex[2].x - cx);
+        const kb = cb + 0.5 * (simplex[2].b - cb);
+        const fk = negLogLik(kx, kb);
+        if (fk < simplex[2].f) {
+          simplex[2] = { x: kx, b: kb, f: fk };
+        } else {
+          simplex[1].x = simplex[0].x + 0.5 * (simplex[1].x - simplex[0].x);
+          simplex[1].b = simplex[0].b + 0.5 * (simplex[1].b - simplex[0].b);
+          simplex[1].f = negLogLik(simplex[1].x, simplex[1].b);
+          simplex[2].x = simplex[0].x + 0.5 * (simplex[2].x - simplex[0].x);
+          simplex[2].b = simplex[0].b + 0.5 * (simplex[2].b - simplex[0].b);
+          simplex[2].f = negLogLik(simplex[2].x, simplex[2].b);
+        }
+      }
+    }
+    simplex.sort((a, c) => a.f - c.f);
+    return simplex[0];
+  };
+  const expScale = Math.max(b0, 1e-6);
+  const candidates = [
+    runNelderMead(xiInit, betaInit),
+    runNelderMead(0, expScale),
+    runNelderMead(0.15, expScale)
+  ].sort((a, c) => a.f - c.f);
+  const best = candidates[0];
+  const xi = best.f < 1e10 ? best.x : 0;
+  const beta = best.f < 1e10 ? best.b : expScale;
+  const logLik = -negLogLik(xi, beta);
+  const empiricalSurvival = exceedances.map((_, i) => 1 - (i + 0.5) / k);
+  const fittedSurvival = exceedances.map((y) => {
+    if (Math.abs(xi) < 1e-5) return Math.exp(-y / beta);
+    const z = 1 + xi * y / beta;
+    return z > 0 ? Math.pow(z, -1 / xi) : 0;
+  });
+  return {
+    threshold: u,
+    thresholdQuantile,
+    nTotal,
+    nExceed: k,
+    xi,
+    beta,
+    logLik,
+    method: "PWM-MLE",
+    exceedances,
+    empiricalSurvival,
+    fittedSurvival
+  };
+}
+function computeEVTVaRES(gpd, confidence) {
+  const { threshold: u, nTotal, nExceed, xi, beta } = gpd;
+  if (nTotal < 10 || nExceed < 3) {
+    return { varValue: u, esValue: u * 1.25 };
+  }
+  const p = 1 - confidence;
+  const ratio = Math.max(1e-6, nTotal / nExceed * p);
+  let varVal;
+  if (Math.abs(xi) < 1e-5) {
+    varVal = u - beta * Math.log(ratio);
+  } else {
+    varVal = u + beta / xi * (Math.pow(ratio, -xi) - 1);
+  }
+  varVal = Math.max(u * 0.5, varVal);
+  const esVal = xi < 0.98 ? (varVal + beta - xi * u) / (1 - xi) : varVal * 1.5;
+  return {
+    varValue: Math.max(0, varVal),
+    esValue: Math.max(varVal, esVal)
+  };
+}
+function computeVaRComparison(returns, confidence = 0.99, gpdQuantile = 0.95) {
+  const valid = cleanNumbers(returns);
+  const losses = valid.map((r) => -r);
+  const n = valid.length;
+  if (n < 15) {
+    return {
+      confidence,
+      historicalVaR: 0,
+      historicalES: 0,
+      parametricVaR: 0,
+      parametricES: 0,
+      cornishFisherVaR: 0,
+      cornishFisherES: 0,
+      evtVaR: 0,
+      evtES: 0,
+      breachesHist: 0,
+      breachRateHist: 0
+    };
+  }
+  const sortedLosses = [...losses].sort((a, b) => a - b);
+  const histVaR = Math.max(0, quantile(sortedLosses, confidence));
+  const tailLosses = sortedLosses.filter((l) => l >= histVaR);
+  const histES = tailLosses.length > 0 ? mean(tailLosses) : histVaR;
+  const mu = mean(valid);
+  const sigma = stdDev(valid);
+  const z = normalInvCdf(confidence);
+  const paramVaR = Math.max(0, -(mu - z * sigma));
+  const paramES = Math.max(paramVaR, -(mu - sigma * (normalPdf(z) / (1 - confidence))));
+  let m3 = 0;
+  let m4 = 0;
+  for (let i = 0; i < n; i++) {
+    const d = (valid[i] - mu) / Math.max(sigma, EPS3);
+    const d2 = d * d;
+    m3 += d2 * d;
+    m4 += d2 * d2;
+  }
+  const S = m3 / n;
+  const K = m4 / n - 3;
+  const zl = -z;
+  const zCF = zl + (zl * zl - 1) * S / 6 + (zl * zl * zl - 3 * zl) * K / 24 - (2 * zl * zl * zl - 5 * zl) * S * S / 36;
+  const cfVaR = Math.max(0, -(mu + zCF * sigma));
+  const cfES = Math.max(cfVaR, cfVaR * (paramES / Math.max(paramVaR, 1e-6)));
+  const gpd = fitGPD(losses, gpdQuantile);
+  const evt = computeEVTVaRES(gpd, confidence);
+  let breaches = 0;
+  for (const l of losses) if (l > histVaR) breaches++;
+  return {
+    confidence,
+    historicalVaR: histVaR,
+    historicalES: histES,
+    parametricVaR: paramVaR,
+    parametricES: paramES,
+    cornishFisherVaR: cfVaR,
+    cornishFisherES: cfES,
+    evtVaR: evt.varValue,
+    evtES: evt.esValue,
+    breachesHist: breaches,
+    breachRateHist: breaches / n
+  };
+}
+
+// src/lib/data/universes.ts
+var NIFTY50_ENTRIES = [
+  { symbol: "RELIANCE.NS", sector: "Energy" },
+  { symbol: "HDFCBANK.NS", sector: "Financials" },
+  { symbol: "BHARTIARTL.NS", sector: "Telecom" },
+  { symbol: "TCS.NS", sector: "IT" },
+  { symbol: "ICICIBANK.NS", sector: "Financials" },
+  { symbol: "SBIN.NS", sector: "Financials" },
+  { symbol: "INFY.NS", sector: "IT" },
+  { symbol: "LT.NS", sector: "Industrials" },
+  { symbol: "BAJFINANCE.NS", sector: "Financials" },
+  { symbol: "ITC.NS", sector: "Staples" },
+  { symbol: "HINDUNILVR.NS", sector: "Staples" },
+  { symbol: "AXISBANK.NS", sector: "Financials" },
+  { symbol: "KOTAKBANK.NS", sector: "Financials" },
+  { symbol: "M&M.NS", sector: "Auto" },
+  { symbol: "SUNPHARMA.NS", sector: "Healthcare" },
+  { symbol: "MARUTI.NS", sector: "Auto" },
+  { symbol: "NTPC.NS", sector: "Utilities" },
+  { symbol: "TITAN.NS", sector: "Consumer" },
+  { symbol: "ULTRACEMCO.NS", sector: "Materials" },
+  { symbol: "HCLTECH.NS", sector: "IT" },
+  { symbol: "ONGC.NS", sector: "Energy" },
+  { symbol: "POWERGRID.NS", sector: "Utilities" },
+  { symbol: "ADANIPORTS.NS", sector: "Industrials" },
+  { symbol: "ADANIENT.NS", sector: "Industrials" },
+  { symbol: "BAJAJFINSV.NS", sector: "Financials" },
+  { symbol: "BEL.NS", sector: "Industrials" },
+  { symbol: "TRENT.NS", sector: "Consumer" },
+  { symbol: "JSWSTEEL.NS", sector: "Materials" },
+  { symbol: "TATASTEEL.NS", sector: "Materials" },
+  { symbol: "COALINDIA.NS", sector: "Energy" },
+  { symbol: "ASIANPAINT.NS", sector: "Materials" },
+  { symbol: "GRASIM.NS", sector: "Materials" },
+  { symbol: "HINDALCO.NS", sector: "Materials" },
+  { symbol: "TECHM.NS", sector: "IT" },
+  { symbol: "NESTLEIND.NS", sector: "Staples" },
+  { symbol: "BAJAJ-AUTO.NS", sector: "Auto" },
+  { symbol: "EICHERMOT.NS", sector: "Auto" },
+  { symbol: "SBILIFE.NS", sector: "Financials" },
+  { symbol: "HDFCLIFE.NS", sector: "Financials" },
+  { symbol: "SHRIRAMFIN.NS", sector: "Financials" },
+  { symbol: "CIPLA.NS", sector: "Healthcare" },
+  { symbol: "DRREDDY.NS", sector: "Healthcare" },
+  { symbol: "APOLLOHOSP.NS", sector: "Healthcare" },
+  { symbol: "MAXHEALTH.NS", sector: "Healthcare" },
+  { symbol: "TATACONSUM.NS", sector: "Staples" },
+  { symbol: "INDIGO.NS", sector: "Industrials" },
+  { symbol: "ETERNAL.NS", sector: "Consumer" },
+  { symbol: "JIOFIN.NS", sector: "Financials" },
+  { symbol: "TMPV.NS", sector: "Auto" },
+  { symbol: "BSE.NS", sector: "Financials" }
+];
+var NASDAQ100_ENTRIES = [
+  { symbol: "NVDA", sector: "Semiconductors" },
+  { symbol: "AAPL", sector: "Tech" },
+  { symbol: "MSFT", sector: "Tech" },
+  { symbol: "AMZN", sector: "Consumer" },
+  { symbol: "META", sector: "Comm" },
+  { symbol: "AVGO", sector: "Semiconductors" },
+  { symbol: "GOOGL", sector: "Comm" },
+  { symbol: "GOOG", sector: "Comm" },
+  { symbol: "TSLA", sector: "Auto" },
+  { symbol: "COST", sector: "Staples" },
+  { symbol: "NFLX", sector: "Comm" },
+  { symbol: "AMD", sector: "Semiconductors" },
+  { symbol: "PLTR", sector: "Software" },
+  { symbol: "ASML", sector: "Semiconductors" },
+  { symbol: "TMUS", sector: "Comm" },
+  { symbol: "CSCO", sector: "Tech" },
+  { symbol: "LIN", sector: "Materials" },
+  { symbol: "PEP", sector: "Staples" },
+  { symbol: "ADBE", sector: "Software" },
+  { symbol: "INTU", sector: "Software" },
+  { symbol: "ISRG", sector: "Healthcare" },
+  { symbol: "QCOM", sector: "Semiconductors" },
+  { symbol: "TXN", sector: "Semiconductors" },
+  { symbol: "AMGN", sector: "Healthcare" },
+  { symbol: "HON", sector: "Industrials" },
+  { symbol: "BKNG", sector: "Consumer" },
+  { symbol: "PANW", sector: "Software" },
+  { symbol: "CRWD", sector: "Software" },
+  { symbol: "APP", sector: "Software" },
+  { symbol: "MSTR", sector: "Software" },
+  { symbol: "ARM", sector: "Semiconductors" },
+  { symbol: "MU", sector: "Semiconductors" },
+  { symbol: "LRCX", sector: "Semiconductors" },
+  { symbol: "KLAC", sector: "Semiconductors" },
+  { symbol: "SNPS", sector: "Software" },
+  { symbol: "CDNS", sector: "Software" },
+  { symbol: "ADI", sector: "Semiconductors" },
+  { symbol: "GILD", sector: "Healthcare" },
+  { symbol: "VRTX", sector: "Healthcare" },
+  { symbol: "REGN", sector: "Healthcare" },
+  { symbol: "MELI", sector: "Consumer" },
+  { symbol: "PDD", sector: "Consumer" },
+  { symbol: "ADP", sector: "Software" },
+  { symbol: "PYPL", sector: "Financials" },
+  { symbol: "MRVL", sector: "Semiconductors" },
+  { symbol: "ORLY", sector: "Consumer" },
+  { symbol: "CTAS", sector: "Industrials" },
+  { symbol: "CSX", sector: "Industrials" },
+  { symbol: "MAR", sector: "Consumer" },
+  { symbol: "ABNB", sector: "Consumer" },
+  { symbol: "FTNT", sector: "Software" },
+  { symbol: "WDAY", sector: "Software" },
+  { symbol: "TEAM", sector: "Software" },
+  { symbol: "DDOG", sector: "Software" },
+  { symbol: "ZS", sector: "Software" },
+  { symbol: "SBUX", sector: "Consumer" },
+  { symbol: "MDLZ", sector: "Staples" },
+  { symbol: "MNST", sector: "Staples" },
+  { symbol: "KDP", sector: "Staples" },
+  { symbol: "PAYX", sector: "Software" },
+  { symbol: "PCAR", sector: "Industrials" },
+  { symbol: "ROST", sector: "Consumer" },
+  { symbol: "FAST", sector: "Industrials" },
+  { symbol: "CPRT", sector: "Industrials" },
+  { symbol: "AEP", sector: "Utilities" },
+  { symbol: "EXC", sector: "Utilities" },
+  { symbol: "XEL", sector: "Utilities" },
+  { symbol: "CEG", sector: "Utilities" },
+  { symbol: "NXPI", sector: "Semiconductors" },
+  { symbol: "ON", sector: "Semiconductors" },
+  { symbol: "IDXX", sector: "Healthcare" },
+  { symbol: "GEHC", sector: "Healthcare" },
+  { symbol: "BKR", sector: "Energy" },
+  { symbol: "FANG", sector: "Energy" },
+  { symbol: "CHTR", sector: "Comm" },
+  { symbol: "CMCSA", sector: "Comm" },
+  { symbol: "EA", sector: "Comm" },
+  { symbol: "TTWO", sector: "Comm" },
+  { symbol: "CDW", sector: "Tech" },
+  { symbol: "ROP", sector: "Software" },
+  { symbol: "VRSK", sector: "Industrials" },
+  { symbol: "AXON", sector: "Industrials" },
+  { symbol: "DASH", sector: "Consumer" },
+  { symbol: "TTD", sector: "Comm" },
+  { symbol: "COIN", sector: "Financials" },
+  { symbol: "NBIS", sector: "Tech" },
+  { symbol: "ANT", sector: "Software" },
+  { symbol: "GM", sector: "Auto" },
+  { symbol: "HLT", sector: "Consumer" },
+  { symbol: "KMB", sector: "Staples" },
+  { symbol: "MDLN", sector: "Healthcare" }
+];
+var SP500_SECTORS_ENTRIES = [
+  // 11 Select Sector SPDR ETFs
+  { symbol: "XLK", sector: "Sector ETF" },
+  { symbol: "XLF", sector: "Sector ETF" },
+  { symbol: "XLV", sector: "Sector ETF" },
+  { symbol: "XLE", sector: "Sector ETF" },
+  { symbol: "XLI", sector: "Sector ETF" },
+  { symbol: "XLY", sector: "Sector ETF" },
+  { symbol: "XLP", sector: "Sector ETF" },
+  { symbol: "XLU", sector: "Sector ETF" },
+  { symbol: "XLRE", sector: "Sector ETF" },
+  { symbol: "XLB", sector: "Sector ETF" },
+  { symbol: "XLC", sector: "Sector ETF" },
+  // 3 Leaders per Sector
+  { symbol: "AAPL", sector: "Tech" },
+  { symbol: "MSFT", sector: "Tech" },
+  { symbol: "NVDA", sector: "Tech" },
+  { symbol: "JPM", sector: "Financials" },
+  { symbol: "BRK-B", sector: "Financials" },
+  { symbol: "V", sector: "Financials" },
+  { symbol: "LLY", sector: "Healthcare" },
+  { symbol: "UNH", sector: "Healthcare" },
+  { symbol: "JNJ", sector: "Healthcare" },
+  { symbol: "XOM", sector: "Energy" },
+  { symbol: "CVX", sector: "Energy" },
+  { symbol: "COP", sector: "Energy" },
+  { symbol: "GE", sector: "Industrials" },
+  { symbol: "CAT", sector: "Industrials" },
+  { symbol: "RTX", sector: "Industrials" },
+  { symbol: "AMZN", sector: "Consumer Disc" },
+  { symbol: "HD", sector: "Consumer Disc" },
+  { symbol: "TSLA", sector: "Consumer Disc" },
+  { symbol: "WMT", sector: "Staples" },
+  { symbol: "PG", sector: "Staples" },
+  { symbol: "COST", sector: "Staples" },
+  { symbol: "NEE", sector: "Utilities" },
+  { symbol: "SO", sector: "Utilities" },
+  { symbol: "DUK", sector: "Utilities" },
+  { symbol: "PLD", sector: "Real Estate" },
+  { symbol: "AMT", sector: "Real Estate" },
+  { symbol: "EQIX", sector: "Real Estate" },
+  { symbol: "LIN", sector: "Materials" },
+  { symbol: "SHW", sector: "Materials" },
+  { symbol: "FCX", sector: "Materials" },
+  { symbol: "META", sector: "Comm" },
+  { symbol: "DIS", sector: "Comm" },
+  { symbol: "VZ", sector: "Comm" }
+];
+var UNIVERSE_REGISTRY = {
+  NIFTY50: {
+    id: "NIFTY50",
+    label: "NIFTY 50 (NSE)",
+    shortLabel: "NIFTY 50",
+    benchmark: "^NSEI",
+    description: "50 NSE constituents (Sep 2026 reconstitution incl. BSE.NS, ETERNAL.NS, JIOFIN.NS, TMPV.NS).",
+    entries: NIFTY50_ENTRIES
+  },
+  NASDAQ100: {
+    id: "NASDAQ100",
+    label: "NASDAQ 100 (NDX)",
+    shortLabel: "NASDAQ 100",
+    benchmark: "QQQ",
+    description: "Liquid Nasdaq 100 basket updated for Dec 2026 reconstitution (incl. ANT, GM, HLT, KMB, MDLN).",
+    entries: NASDAQ100_ENTRIES
+  },
+  SP500_SECTORS: {
+    id: "SP500_SECTORS",
+    label: "S&P 500 Sectors & Leaders",
+    shortLabel: "S&P SECTORS",
+    benchmark: "^GSPC",
+    description: "All 11 Select Sector SPDR ETFs plus 3 liquid leaders per sector (44 tickers).",
+    entries: SP500_SECTORS_ENTRIES
+  }
+};
+function getSectorLookup(universeId) {
+  const map = /* @__PURE__ */ new Map();
+  const all = [
+    ...NIFTY50_ENTRIES,
+    ...NASDAQ100_ENTRIES,
+    ...SP500_SECTORS_ENTRIES
+  ];
+  for (const e of all) {
+    if (!map.has(e.symbol.toUpperCase())) {
+      map.set(e.symbol.toUpperCase(), e.sector);
+    }
+  }
+  if (universeId !== "CUSTOM") {
+    for (const e of UNIVERSE_REGISTRY[universeId].entries) {
+      map.set(e.symbol.toUpperCase(), e.sector);
+    }
+  }
+  return map;
+}
+
+// src/lib/quant/signals.ts
+function buildTickerSignalSnapshot(input) {
+  const { symbol, shortName, dates, closes, provenance = "LIVE", options } = input;
+  const n = Math.min(dates.length, closes.length);
+  if (n < 25) return null;
+  const cleanCloses = closes.slice(0, n);
+  const cleanDates = dates.slice(0, n);
+  const lastIdx = n - 1;
+  const spot = input.spotOverride !== void 0 && input.spotOverride !== null && Number.isFinite(input.spotOverride) && input.spotOverride > 0 ? input.spotOverride : cleanCloses[lastIdx];
+  const prevClose = input.prevCloseOverride !== void 0 && input.prevCloseOverride !== null && Number.isFinite(input.prevCloseOverride) && input.prevCloseOverride > 0 ? input.prevCloseOverride : cleanCloses[lastIdx - 1];
+  const signalDate = cleanDates[lastIdx].slice(0, 10);
+  const dailyReturn = prevClose > 0 && spot > 0 ? Math.log(spot / prevClose) : 0;
+  const histReturns = [];
+  for (let i = 1; i < n - 1; i++) {
+    const a = cleanCloses[i - 1];
+    const b = cleanCloses[i];
+    if (a > 0 && b > 0 && Number.isFinite(a) && Number.isFinite(b)) {
+      histReturns.push(Math.log(b / a));
+    }
+  }
+  const trailing250 = histReturns.slice(-250);
+  const effectiveCloses = [...cleanCloses];
+  effectiveCloses[lastIdx] = spot;
+  if (prevClose > 0 && lastIdx >= 1) {
+    effectiveCloses[lastIdx - 1] = prevClose;
+  }
+  const rv21Series = closeToCloseVol(effectiveCloses, 21);
+  const rv63Series = closeToCloseVol(effectiveCloses, 63);
+  const rv21 = rv21Series[lastIdx] ?? null;
+  const rv63 = rv63Series[lastIdx] ?? null;
+  const regimeRes = classifyVolatilityRegimes(rv21Series);
+  const currentRegime = regimeRes.regimes[lastIdx] ?? null;
+  const prevRegime = lastIdx >= 1 ? regimeRes.regimes[lastIdx - 1] ?? null : null;
+  const regimeFlipped = currentRegime !== null && prevRegime !== null && currentRegime !== prevRegime;
+  let histVar95 = null;
+  let histVar99 = null;
+  let histVar995 = null;
+  let histEs99 = null;
+  let var95 = null;
+  let var99 = null;
+  let var995 = null;
+  let es99 = null;
+  if (trailing250.length >= 20) {
+    const v95 = computeVaRComparison(trailing250, 0.95, 0.9);
+    const v99 = computeVaRComparison(trailing250, 0.99, 0.9);
+    const v995 = computeVaRComparison(trailing250, 0.995, 0.9);
+    histVar95 = Number.isFinite(v95.historicalVaR) ? v95.historicalVaR : null;
+    histVar99 = Number.isFinite(v99.historicalVaR) ? v99.historicalVaR : null;
+    histVar995 = Number.isFinite(v995.historicalVaR) ? v995.historicalVaR : null;
+    histEs99 = Number.isFinite(v99.historicalES) ? v99.historicalES : null;
+    var95 = Number.isFinite(v95.evtVaR) && v95.evtVaR > 0 ? v95.evtVaR : histVar95;
+    var99 = Number.isFinite(v99.evtVaR) && v99.evtVaR > 0 ? v99.evtVaR : histVar99;
+    var995 = Number.isFinite(v995.evtVaR) && v995.evtVaR > 0 ? v995.evtVaR : histVar995;
+    es99 = Number.isFinite(v99.evtES) && v99.evtES > 0 ? v99.evtES : histEs99;
+  }
+  const loss = -dailyReturn;
+  const breachedVar95 = var95 !== null && var95 > 0 && loss > var95;
+  const breachedVar99 = var99 !== null && var99 > 0 && loss > var99;
+  const breachedEs99 = es99 !== null && es99 > 0 && loss > es99;
+  const lossToVar99Ratio = var99 !== null && var99 > 1e-8 ? loss / var99 : null;
+  let optionsAvailable = false;
+  let atmIv = null;
+  let vrp = null;
+  let zeroGammaFlip = null;
+  let callWall = null;
+  let putWall = null;
+  let zeroGammaCross = "NONE";
+  let zeroGammaDistPct = null;
+  let callWallDistPct = null;
+  let putWallDistPct = null;
+  if (options && (options.calls.length > 0 || options.puts.length > 0) && options.expiration) {
+    const optSpot = options.spot && options.spot > 0 ? options.spot : spot;
+    const T = timeToExpiryYears(options.expiration);
+    const gex = computeGEXAndSkew(
+      options.calls,
+      options.puts,
+      optSpot,
+      T,
+      options.riskFreeRate,
+      options.dividendYield
+    );
+    if (gex.atmIV > 0 || gex.zeroGammaFlip !== null || gex.callWall !== null || gex.putWall !== null) {
+      optionsAvailable = true;
+      atmIv = gex.atmIV > 0 && Number.isFinite(gex.atmIV) ? gex.atmIV : null;
+      vrp = atmIv !== null && rv21 !== null ? (atmIv - rv21) * 100 : null;
+      zeroGammaFlip = gex.zeroGammaFlip !== null && gex.zeroGammaFlip > 0 ? gex.zeroGammaFlip : null;
+      callWall = gex.callWall !== null && gex.callWall > 0 ? gex.callWall : null;
+      putWall = gex.putWall !== null && gex.putWall > 0 ? gex.putWall : null;
+      if (zeroGammaFlip !== null) {
+        if (prevClose >= zeroGammaFlip && spot < zeroGammaFlip) zeroGammaCross = "CROSSED_BELOW";
+        else if (prevClose <= zeroGammaFlip && spot > zeroGammaFlip) zeroGammaCross = "CROSSED_ABOVE";
+        zeroGammaDistPct = (spot - zeroGammaFlip) / zeroGammaFlip;
+      }
+      if (callWall !== null) callWallDistPct = (spot - callWall) / callWall;
+      if (putWall !== null) putWallDistPct = (spot - putWall) / putWall;
+    }
+  }
+  return {
+    symbol: symbol.toUpperCase(),
+    shortName,
+    signalDate,
+    spot,
+    prevClose,
+    dailyReturn,
+    provenance,
+    rv21,
+    rv63,
+    prevRegime,
+    currentRegime,
+    regimeFlipped,
+    histVar95,
+    histVar99,
+    histVar995,
+    histEs99,
+    var95,
+    var99,
+    var995,
+    es99,
+    breachedVar95,
+    breachedVar99,
+    breachedEs99,
+    lossToVar99Ratio,
+    optionsAvailable,
+    atmIv,
+    vrp,
+    zeroGammaFlip,
+    callWall,
+    putWall,
+    zeroGammaCross,
+    zeroGammaDistPct,
+    callWallDistPct,
+    putWallDistPct
+  };
 }
 
 // src/lib/server/cache.ts
@@ -807,7 +1901,7 @@ async function fetchFundamentals(symbol) {
   return value;
 }
 async function fetchMulti(primary, peers, range) {
-  const uniqueSymbols = Array.from(/* @__PURE__ */ new Set([primary, ...peers])).slice(0, 9);
+  const uniqueSymbols = Array.from(/* @__PURE__ */ new Set([primary, ...peers])).slice(0, 15);
   const cacheKey = `multi:${uniqueSymbols.join(",")}:${range}`;
   const { value } = await marketCache.getOrFetch(
     cacheKey,
@@ -903,28 +1997,35 @@ async function fetchMulti(primary, peers, range) {
   );
   return value;
 }
+var ALLOWED_SEARCH_TYPES = /* @__PURE__ */ new Set(["EQUITY", "ETF", "INDEX"]);
 async function searchTickers(query) {
   const clean = query.trim().slice(0, 32);
-  if (!clean) return [];
+  if (clean.length < 2) return [];
   const cacheKey = `search:${clean.toUpperCase()}`;
-  const cached = marketCache.get(cacheKey);
-  if (cached !== void 0) return cached;
-  try {
-    const res = await yf.search(clean, { quotesCount: 10, newsCount: 0 });
-    const out = (res.quotes ?? []).filter((q) => "symbol" in q && typeof q.symbol === "string").map((q) => {
-      const rec = q;
-      return {
-        symbol: String(rec.symbol ?? ""),
-        shortName: String(rec.shortname ?? rec.longname ?? rec.symbol ?? ""),
-        exchange: String(rec.exchDisp ?? rec.exchange ?? ""),
-        quoteType: String(rec.quoteType ?? "EQUITY")
-      };
-    }).slice(0, 10);
-    marketCache.set(cacheKey, out, 3e5);
-    return out;
-  } catch {
-    return [];
-  }
+  const { value } = await marketCache.getOrFetch(
+    cacheKey,
+    6e5,
+    async () => {
+      try {
+        const res = await yf.search(clean, { quotesCount: 16, newsCount: 0 });
+        const rawQuotes = (res.quotes ?? []).filter((q) => "symbol" in q && typeof q.symbol === "string").map((q) => {
+          const rec = q;
+          return {
+            symbol: String(rec.symbol ?? ""),
+            shortName: String(rec.shortname ?? rec.longname ?? rec.symbol ?? ""),
+            exchange: String(rec.exchDisp ?? rec.exchange ?? ""),
+            quoteType: String(rec.quoteType ?? "EQUITY").toUpperCase()
+          };
+        });
+        const preferred = rawQuotes.filter((q) => ALLOWED_SEARCH_TYPES.has(q.quoteType));
+        return (preferred.length > 0 ? preferred : rawQuotes).slice(0, 8);
+      } catch {
+        return [];
+      }
+    },
+    { shouldCache: (arr) => arr.length > 0 }
+  );
+  return value;
 }
 var FACTOR_PROXY_SYMBOLS = ["SPY", "IWM", "IWB", "IVE", "IVW", "MTUM", "QUAL", "USMV"];
 async function fetchFactors(primary, peers, range) {
@@ -1220,8 +2321,8 @@ async function fetchStressData(rawSymbols, crisisWindow, rawLookbackYears = 5) {
             const rets = lookbackReturns[sym] ?? [];
             const tail = rets.slice(-63).filter((r) => r !== 0);
             if (tail.length >= 15) {
-              const mean = tail.reduce((a, b) => a + b, 0) / tail.length;
-              const v = tail.reduce((a, b) => a + (b - mean) ** 2, 0) / Math.max(1, tail.length - 1);
+              const mean2 = tail.reduce((a, b) => a + b, 0) / tail.length;
+              const v = tail.reduce((a, b) => a + (b - mean2) ** 2, 0) / Math.max(1, tail.length - 1);
               atmIVs[sym] = Math.max(0.08, Math.min(1.5, Math.sqrt(v * 252) * 1.1));
             } else {
               atmIVs[sym] = 0.25;
@@ -1379,6 +2480,1063 @@ async function fetchLiveQuotesBatch(rawSymbols) {
     });
   }
   return ticks;
+}
+function sampleStd(values) {
+  if (values.length < 2) return null;
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) sum += values[i];
+  const mean2 = sum / values.length;
+  let ss = 0;
+  for (let i = 0; i < values.length; i++) {
+    const d = values[i] - mean2;
+    ss += d * d;
+  }
+  return Math.sqrt(ss / (values.length - 1));
+}
+async function fetchSingleWatchlistItem(sym) {
+  const cacheKey = `watchlist:item:${sym}`;
+  const { value, cacheStatus } = await marketCache.getOrFetch(
+    cacheKey,
+    6e4,
+    async () => {
+      try {
+        const period1 = new Date(Date.now() - 85 * 864e5);
+        const ch = await yf.chart(sym, { period1, interval: "1d" });
+        const meta = ch.meta ?? {};
+        const closes = [];
+        for (const q of ch.quotes ?? []) {
+          if (q && typeof q.close === "number" && Number.isFinite(q.close) && q.close > 0) {
+            closes.push(q.close);
+          }
+        }
+        if (closes.length === 0) return null;
+        const lastClose = closes[closes.length - 1];
+        const prevCloseBar = closes.length > 1 ? closes[closes.length - 2] : lastClose;
+        const metaPrice = toNum(meta.regularMarketPrice);
+        const price = metaPrice !== null && metaPrice > 0 ? metaPrice : lastClose;
+        const metaPrev = toNum(meta.chartPreviousClose ?? meta.previousClose);
+        const prevClose = metaPrev !== null && metaPrev > 0 && Math.abs(price / metaPrev - 1) < 0.25 && closes.length <= 2 ? metaPrev : prevCloseBar;
+        const change = price - prevClose;
+        const changePct = prevClose > 0 ? change / prevClose : 0;
+        const tailCloses = closes.slice(-46);
+        const rets = [];
+        for (let i = 1; i < tailCloses.length; i++) {
+          if (tailCloses[i - 1] > 0 && tailCloses[i] > 0) {
+            rets.push(Math.log(tailCloses[i] / tailCloses[i - 1]));
+          }
+        }
+        const sqrt252 = Math.sqrt(252);
+        const rv21Std = rets.length >= 10 ? sampleStd(rets.slice(-21)) : null;
+        const rv21 = rv21Std !== null ? rv21Std * sqrt252 : null;
+        const vol10 = rets.length >= 8 ? sampleStd(rets.slice(-10)) : null;
+        const vol45 = rets.length >= 15 ? sampleStd(rets.slice(-45)) : null;
+        let regimeState = 1;
+        if (vol10 !== null && vol45 !== null && vol45 > 1e-8) {
+          const ratio = vol10 / vol45;
+          if (ratio < 0.85) regimeState = 0;
+          else if (ratio > 1.25) regimeState = 2;
+          else regimeState = 1;
+        }
+        return {
+          symbol: meta.symbol || sym,
+          shortName: meta.shortName || meta.longName || sym,
+          price,
+          change,
+          changePct,
+          currency: meta.currency || "USD",
+          sparkline: closes.slice(-20),
+          rv21,
+          regimeState,
+          provenance: "LIVE"
+        };
+      } catch {
+        return null;
+      }
+    },
+    {
+      shouldCache: (v) => v !== null,
+      onHit: (cached) => cached ? { ...cached, provenance: "CACHED" } : null
+    }
+  );
+  if (!value) return null;
+  return { item: value, cached: cacheStatus === "HIT" };
+}
+async function fetchWatchlistBatch(rawSymbols) {
+  const clean = Array.from(
+    new Set(rawSymbols.map((s) => sanitizeSymbol(s)).filter((s) => s !== null))
+  ).slice(0, 30);
+  if (clean.length === 0) {
+    return { items: [], provenance: "LIVE", fetchedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  }
+  const batchKey = `watchlist:batch:${[...clean].sort().join(",")}`;
+  const { value, cacheStatus } = await marketCache.getOrFetch(
+    batchKey,
+    6e4,
+    async () => {
+      const results = await Promise.all(clean.map((sym) => fetchSingleWatchlistItem(sym)));
+      const items = [];
+      const errors = [];
+      let allCached = true;
+      for (let i = 0; i < clean.length; i++) {
+        const res = results[i];
+        if (res) {
+          items.push(res.item);
+          if (!res.cached) allCached = false;
+        } else {
+          errors.push(clean[i]);
+        }
+      }
+      return {
+        items,
+        provenance: items.length > 0 && allCached ? "CACHED" : "LIVE",
+        fetchedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        ...errors.length > 0 ? { errors } : {}
+      };
+    },
+    {
+      onHit: (cached) => ({
+        ...cached,
+        provenance: "CACHED",
+        items: cached.items.map((it) => ({ ...it, provenance: "CACHED" }))
+      })
+    }
+  );
+  const orderMap = new Map(clean.map((s, idx) => [s, idx]));
+  const ordered = [...value.items].sort(
+    (a, b) => (orderMap.get(a.symbol) ?? 999) - (orderMap.get(b.symbol) ?? 999)
+  );
+  return {
+    ...value,
+    items: ordered,
+    provenance: cacheStatus === "HIT" ? "CACHED" : value.provenance
+  };
+}
+async function runWithConcurrency(items, limit, worker) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx]);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+async function fetchSignalsBatch(rawSymbols, includeOptions = true) {
+  const clean = Array.from(
+    new Set(rawSymbols.map((s) => sanitizeSymbol(s)).filter((s) => s !== null))
+  ).slice(0, 25);
+  if (clean.length === 0) {
+    return {
+      snapshots: [],
+      scannedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      stats: { total: 0, succeeded: 0, optionsCovered: 0, failedSymbols: [] }
+    };
+  }
+  const results = await runWithConcurrency(clean, 4, async (sym) => {
+    try {
+      const histKey = `signals:hist:${sym}`;
+      const { value: hist, cacheStatus: histCache } = await marketCache.getOrFetch(
+        histKey,
+        18e4,
+        async () => {
+          const period1 = new Date(Date.now() - 420 * 864e5);
+          const ch = await yf.chart(sym, { period1, interval: "1d" });
+          const dates = [];
+          const closes = [];
+          for (const q of ch.quotes ?? []) {
+            if (q && q.date instanceof Date && typeof q.close === "number" && Number.isFinite(q.close) && q.close > 0) {
+              dates.push(q.date.toISOString().slice(0, 10));
+              closes.push(q.close);
+            }
+          }
+          const meta = ch.meta ?? {};
+          const metaPrice = toNum(meta.regularMarketPrice);
+          const metaPrev = toNum(meta.previousClose ?? meta.chartPreviousClose);
+          return {
+            shortName: meta.shortName || meta.longName || sym,
+            dates,
+            closes,
+            spotOverride: metaPrice !== null && metaPrice > 0 ? metaPrice : null,
+            prevCloseOverride: metaPrev !== null && metaPrev > 0 && dates.length <= 2 ? metaPrev : null
+          };
+        },
+        { shouldCache: (v) => v.dates.length >= 25 }
+      );
+      if (hist.dates.length < 25) return null;
+      let optPayload = null;
+      const skipOptions = sym.startsWith("^VIX") || sym === "^TNX" || sym === "^IRX" || sym.endsWith("=X");
+      if (includeOptions && !skipOptions) {
+        try {
+          const opt = await fetchOptions(sym);
+          if (opt && opt.hasOptions && opt.selectedExpiration && (opt.calls.length > 0 || opt.puts.length > 0)) {
+            optPayload = {
+              calls: opt.calls,
+              puts: opt.puts,
+              expiration: opt.selectedExpiration,
+              riskFreeRate: opt.riskFreeRate,
+              dividendYield: opt.dividendYield,
+              spot: opt.spot
+            };
+          }
+        } catch {
+          optPayload = null;
+        }
+      }
+      return buildTickerSignalSnapshot({
+        symbol: sym,
+        shortName: hist.shortName,
+        dates: hist.dates,
+        closes: hist.closes,
+        spotOverride: hist.spotOverride,
+        prevCloseOverride: hist.prevCloseOverride,
+        provenance: histCache === "HIT" ? "CACHED" : "LIVE",
+        options: optPayload
+      });
+    } catch {
+      return null;
+    }
+  });
+  const snapshots = [];
+  const failedSymbols = [];
+  let optionsCovered = 0;
+  for (let i = 0; i < clean.length; i++) {
+    const snap = results[i];
+    if (snap) {
+      snapshots.push(snap);
+      if (snap.optionsAvailable) optionsCovered += 1;
+    } else {
+      failedSymbols.push(clean[i]);
+    }
+  }
+  return {
+    snapshots,
+    scannedAt: (/* @__PURE__ */ new Date()).toISOString(),
+    stats: {
+      total: clean.length,
+      succeeded: snapshots.length,
+      optionsCovered,
+      failedSymbols
+    }
+  };
+}
+async function fetchCreditData(symbol, range) {
+  const allowedRange = range === "1y" || range === "2y" || range === "5y" || range === "10y" ? range : "2y";
+  const cacheKey = `credit:${symbol}:${allowedRange}`;
+  const { value } = await marketCache.getOrFetch(
+    cacheKey,
+    9e5,
+    async () => {
+      const period1 = rangeToStartDate(allowedRange, "1d");
+      const warnings = [];
+      const macroTickers = [
+        { key: "irx", sym: "^IRX" },
+        { key: "fvx", sym: "^FVX" },
+        { key: "tnx", sym: "^TNX" },
+        { key: "tyx", sym: "^TYX" },
+        { key: "SHY", sym: "SHY" },
+        { key: "IEF", sym: "IEF" },
+        { key: "TLT", sym: "TLT" },
+        { key: "LQD", sym: "LQD" },
+        { key: "HYG", sym: "HYG" },
+        { key: "GSPC", sym: "^GSPC" }
+      ];
+      const seriesMaps = /* @__PURE__ */ new Map();
+      let symShortName = symbol;
+      let symCurrency = "USD";
+      let symQuoteType = "EQUITY";
+      let lastSymbolPrice = null;
+      const symMap = /* @__PURE__ */ new Map();
+      const fetchOneChart = async (sym) => {
+        try {
+          const ch = await yf.chart(sym, { period1, interval: "1d" });
+          const map = /* @__PURE__ */ new Map();
+          let last = null;
+          const isYield = sym.startsWith("^") && (sym === "^IRX" || sym === "^FVX" || sym === "^TNX" || sym === "^TYX");
+          for (const q of ch.quotes ?? []) {
+            if (!q?.date) continue;
+            const rawVal = !isYield && typeof q.adjclose === "number" && q.adjclose > 0 ? q.adjclose : q.close;
+            if (typeof rawVal === "number" && Number.isFinite(rawVal) && rawVal > 0) {
+              const dt = q.date.toISOString().slice(0, 10);
+              map.set(dt, rawVal);
+              last = rawVal;
+            }
+          }
+          return {
+            map,
+            last,
+            shortName: ch.meta?.shortName || sym,
+            currency: ch.meta?.currency || "USD",
+            quoteType: String(ch.meta?.instrumentType ?? "EQUITY").toUpperCase()
+          };
+        } catch {
+          return null;
+        }
+      };
+      const macroResults = await Promise.all(macroTickers.map((t) => fetchOneChart(t.sym)));
+      macroTickers.forEach((t, idx) => {
+        const res = macroResults[idx];
+        if (res && res.map.size > 0) {
+          seriesMaps.set(t.key, res.map);
+        } else {
+          warnings.push(`No chart series returned for ${t.sym}.`);
+        }
+      });
+      const activeRes = await fetchOneChart(symbol);
+      if (activeRes && activeRes.map.size > 0) {
+        activeRes.map.forEach((v, k) => symMap.set(k, v));
+        lastSymbolPrice = activeRes.last;
+        symShortName = activeRes.shortName;
+        symCurrency = activeRes.currency;
+        symQuoteType = activeRes.quoteType;
+      } else {
+        warnings.push(`No price series returned for ${symbol}.`);
+      }
+      const calMap = seriesMaps.get("GSPC") ?? seriesMaps.get("tnx") ?? symMap;
+      const alignedDates = Array.from(calMap.keys()).sort();
+      const alignWithForwardFill = (m) => {
+        if (!m || m.size === 0) return alignedDates.map(() => null);
+        const out = [];
+        let lastKnown = null;
+        for (const dt of alignedDates) {
+          const val = m.get(dt);
+          if (val !== void 0) {
+            lastKnown = val;
+            out.push(val);
+          } else {
+            out.push(lastKnown);
+          }
+        }
+        return out;
+      };
+      const yieldKeys = ["irx", "fvx", "tnx", "tyx"];
+      const yields = {
+        irx: normalizeYahooYieldSeries(alignWithForwardFill(seriesMaps.get("irx"))),
+        fvx: normalizeYahooYieldSeries(alignWithForwardFill(seriesMaps.get("fvx"))),
+        tnx: normalizeYahooYieldSeries(alignWithForwardFill(seriesMaps.get("tnx"))),
+        tyx: normalizeYahooYieldSeries(alignWithForwardFill(seriesMaps.get("tyx")))
+      };
+      const yieldProvenance = {
+        irx: yields.irx.some((v) => v !== null) ? "LIVE" : "ESTIMATED",
+        fvx: yields.fvx.some((v) => v !== null) ? "LIVE" : "ESTIMATED",
+        tnx: yields.tnx.some((v) => v !== null) ? "LIVE" : "ESTIMATED",
+        tyx: yields.tyx.some((v) => v !== null) ? "LIVE" : "ESTIMATED"
+      };
+      for (const k of yieldKeys) {
+        if (!seriesMaps.has(k)) {
+          warnings.push(`Missing live Treasury series for ${k.toUpperCase()}.`);
+        }
+      }
+      const etfCloses = {
+        SHY: alignWithForwardFill(seriesMaps.get("SHY")),
+        IEF: alignWithForwardFill(seriesMaps.get("IEF")),
+        TLT: alignWithForwardFill(seriesMaps.get("TLT")),
+        LQD: alignWithForwardFill(seriesMaps.get("LQD")),
+        HYG: alignWithForwardFill(seriesMaps.get("HYG")),
+        GSPC: alignWithForwardFill(seriesMaps.get("GSPC"))
+      };
+      const symbolCloses = alignWithForwardFill(symMap);
+      const isIndexLike = symbol.startsWith("^") || symbol.endsWith("=X") || symbol.endsWith("=F");
+      let marketCap = null;
+      let sharesOutstanding = null;
+      let totalDebt = null;
+      let shortTermDebt = null;
+      let longTermDebt = null;
+      let totalCash = null;
+      let ebitda = null;
+      let interestExpense = null;
+      let quoteType = symQuoteType;
+      let bsProvenance = "ESTIMATED";
+      if (!isIndexLike) {
+        try {
+          const qs = await yf.quoteSummary(symbol, {
+            modules: ["price", "financialData", "defaultKeyStatistics"]
+          });
+          const p = qs.price ?? {};
+          const fd = qs.financialData ?? {};
+          const ks = qs.defaultKeyStatistics ?? {};
+          if (typeof p.quoteType === "string" && p.quoteType) quoteType = p.quoteType.toUpperCase();
+          if (typeof p.shortName === "string" && p.shortName) symShortName = p.shortName;
+          if (typeof p.currency === "string" && p.currency) symCurrency = p.currency;
+          marketCap = toNum(p.marketCap) ?? toNum(ks.enterpriseValue);
+          sharesOutstanding = toNum(ks.sharesOutstanding);
+          totalDebt = toNum(fd.totalDebt);
+          totalCash = toNum(fd.totalCash);
+          ebitda = toNum(fd.ebitda);
+          bsProvenance = "LIVE";
+        } catch {
+          warnings.push(`quoteSummary unavailable for ${symbol}.`);
+        }
+        const isEtf = quoteType === "ETF" || quoteType === "INDEX" || quoteType === "MUTUALFUND" || quoteType === "CURRENCY";
+        if (!isEtf) {
+          try {
+            const ftsStart = /* @__PURE__ */ new Date();
+            ftsStart.setFullYear(ftsStart.getFullYear() - 2);
+            const fts = await yf.fundamentalsTimeSeries(symbol, {
+              period1: ftsStart,
+              type: "quarterly",
+              module: "all"
+            });
+            const rows = Array.isArray(fts) ? fts : [];
+            for (let i = rows.length - 1; i >= 0; i--) {
+              const rec = rows[i];
+              if (shortTermDebt === null) {
+                shortTermDebt = toNum(rec.currentDebt) ?? toNum(rec.currentDebtAndCapitalLeaseObligation) ?? toNum(rec.commercialPaper);
+              }
+              if (longTermDebt === null) {
+                longTermDebt = toNum(rec.longTermDebt) ?? toNum(rec.longTermDebtAndCapitalLeaseObligation);
+              }
+              if (totalDebt === null) {
+                totalDebt = toNum(rec.totalDebt);
+              }
+              if (interestExpense === null) {
+                const ie = toNum(rec.interestExpense) ?? toNum(rec.interestExpenseNonOperating);
+                if (ie !== null) interestExpense = Math.abs(ie);
+              }
+              if (shortTermDebt !== null && longTermDebt !== null) break;
+            }
+          } catch {
+          }
+        }
+      }
+      const isIndexOrEtf = isIndexLike || quoteType === "ETF" || quoteType === "INDEX" || quoteType === "MUTUALFUND" || quoteType === "CURRENCY";
+      let kmvDefaultBarrier = null;
+      let barrierEstimated = false;
+      if (!isIndexOrEtf) {
+        if (shortTermDebt !== null || longTermDebt !== null) {
+          const st = Math.max(0, shortTermDebt ?? 0);
+          const lt = Math.max(0, longTermDebt ?? 0);
+          kmvDefaultBarrier = st + 0.5 * lt;
+          barrierEstimated = shortTermDebt === null || longTermDebt === null;
+        } else if (totalDebt !== null && totalDebt > 0) {
+          kmvDefaultBarrier = 0.75 * totalDebt;
+          barrierEstimated = true;
+        }
+      }
+      const hasCorporateDebt = !isIndexOrEtf && kmvDefaultBarrier !== null && kmvDefaultBarrier > 0;
+      const interestCoverage = ebitda !== null && interestExpense !== null && interestExpense > 0 ? ebitda / interestExpense : null;
+      const balanceSheet = {
+        symbol,
+        shortName: symShortName,
+        currency: symCurrency,
+        quoteType,
+        marketCap,
+        sharesOutstanding,
+        totalDebt,
+        shortTermDebt,
+        longTermDebt,
+        kmvDefaultBarrier,
+        barrierEstimated,
+        totalCash,
+        ebitda,
+        interestExpense,
+        interestCoverage,
+        isIndexOrEtf,
+        hasCorporateDebt,
+        provenance: isIndexOrEtf ? "LIVE" : bsProvenance
+      };
+      const result = {
+        symbol,
+        range: allowedRange,
+        alignedDates,
+        yields,
+        yieldProvenance,
+        etfCloses,
+        symbolCloses,
+        lastSymbolPrice,
+        balanceSheet,
+        provenance: "LIVE",
+        fetchedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        warnings: warnings.length > 0 ? warnings : void 0
+      };
+      return result;
+    },
+    { onHit: (cached) => ({ ...cached, provenance: "CACHED" }) }
+  );
+  return value;
+}
+async function fetchUniverseScanChunk(params) {
+  const cleanSymbols = Array.from(
+    new Set(params.symbols.map((s) => sanitizeSymbol(s)).filter((s) => s !== null))
+  ).slice(0, 20);
+  const benchmark = sanitizeSymbol(params.benchmark ?? "^GSPC") ?? "^GSPC";
+  const includeOptions = Boolean(params.includeOptions);
+  const sectorMap = params.universeId ? getSectorLookup(params.universeId) : /* @__PURE__ */ new Map();
+  if (cleanSymbols.length === 0) {
+    return {
+      rows: [],
+      failedSymbols: [],
+      benchmark,
+      scannedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  const { value: bmData } = await marketCache.getOrFetch(
+    `scan:bm:${benchmark}`,
+    6e5,
+    async () => {
+      try {
+        const period1 = new Date(Date.now() - 450 * 864e5);
+        const ch = await yf.chart(benchmark, { period1, interval: "1d" });
+        const map = /* @__PURE__ */ new Map();
+        for (const q of ch.quotes ?? []) {
+          if (!q?.date) continue;
+          const val = typeof q.adjclose === "number" && q.adjclose > 0 ? q.adjclose : q.close;
+          if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+            map.set(q.date.toISOString().slice(0, 10), val);
+          }
+        }
+        return { map };
+      } catch {
+        return { map: /* @__PURE__ */ new Map() };
+      }
+    },
+    { shouldCache: (v) => v.map.size >= 25 }
+  );
+  const bmReturnsByDate = /* @__PURE__ */ new Map();
+  {
+    const bmDates = Array.from(bmData.map.keys()).sort();
+    for (let i = 1; i < bmDates.length; i++) {
+      const p0 = bmData.map.get(bmDates[i - 1]);
+      const p1 = bmData.map.get(bmDates[i]);
+      if (p0 > 0 && p1 > 0) {
+        bmReturnsByDate.set(bmDates[i], Math.log(p1 / p0));
+      }
+    }
+  }
+  const results = await runWithConcurrency(cleanSymbols, 4, async (sym) => {
+    try {
+      const cacheKey = `scan:sym:${sym}`;
+      const { value: hist, cacheStatus } = await marketCache.getOrFetch(
+        cacheKey,
+        3e5,
+        async () => {
+          const period1 = new Date(Date.now() - 450 * 864e5);
+          const ch = await yf.chart(sym, { period1, interval: "1d" });
+          const dates2 = [];
+          const closes2 = [];
+          const volumes2 = [];
+          let maxClose = 0;
+          for (const q of ch.quotes ?? []) {
+            if (!q?.date) continue;
+            const val = typeof q.adjclose === "number" && q.adjclose > 0 ? q.adjclose : q.close;
+            if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+              dates2.push(q.date.toISOString().slice(0, 10));
+              closes2.push(val);
+              volumes2.push(typeof q.volume === "number" && Number.isFinite(q.volume) && q.volume >= 0 ? q.volume : 0);
+              if (val > maxClose) maxClose = val;
+            }
+          }
+          const meta52 = toNum(ch.meta?.fiftyTwoWeekHigh);
+          const metaSpot = toNum(ch.meta?.regularMarketPrice);
+          return {
+            dates: dates2,
+            closes: closes2,
+            volumes: volumes2,
+            high52: meta52 && meta52 > 0 ? meta52 : maxClose > 0 ? maxClose : null,
+            spotOverride: metaSpot && metaSpot > 0 ? metaSpot : null
+          };
+        },
+        { shouldCache: (v) => v.dates.length >= 25 }
+      );
+      const n = hist.closes.length;
+      if (n < 25) return null;
+      const closes = hist.closes;
+      const dates = hist.dates;
+      const volumes = hist.volumes;
+      const last = hist.spotOverride ?? closes[n - 1];
+      const prev = closes[n - 2];
+      const chg1d = prev > 0 ? closes[n - 1] / prev - 1 : null;
+      const ret21d = n > 21 && closes[n - 22] > 0 ? closes[n - 1] / closes[n - 22] - 1 : null;
+      const ret63d = n > 63 && closes[n - 64] > 0 ? closes[n - 1] / closes[n - 64] - 1 : null;
+      const mom12_1 = n > 230 && closes[n - 22] > 0 && closes[Math.max(0, n - 252)] > 0 ? closes[n - 22] / closes[Math.max(0, n - 252)] - 1 : null;
+      const trailing252 = closes.slice(-252);
+      const peak52 = Math.max(hist.high52 ?? 0, ...trailing252);
+      const dist52wHigh = peak52 > 0 ? last / peak52 - 1 : null;
+      let aboveSma50 = null;
+      if (n >= 50) {
+        let sum = 0;
+        for (let i = n - 50; i < n; i++) sum += closes[i];
+        aboveSma50 = closes[n - 1] > sum / 50;
+      }
+      let maxDd1y = null;
+      if (trailing252.length >= 5) {
+        let peak = trailing252[0];
+        let worst = 0;
+        for (const p of trailing252) {
+          if (p > peak) peak = p;
+          if (peak > 0) {
+            const dd = (p - peak) / peak;
+            if (dd < worst) worst = dd;
+          }
+        }
+        maxDd1y = worst;
+      }
+      const logRets = [];
+      for (let i = 1; i < n; i++) {
+        logRets.push(closes[i - 1] > 0 && closes[i] > 0 ? Math.log(closes[i] / closes[i - 1]) : 0);
+      }
+      const rv21Series = closeToCloseVol(closes, 21);
+      const rv63Series = closeToCloseVol(closes, 63);
+      const rv21 = rv21Series[rv21Series.length - 1] ?? null;
+      const rv63 = rv63Series[rv63Series.length - 1] ?? null;
+      const regRes = classifyVolatilityRegimes(rv21Series);
+      const regime = regRes.regimes[regRes.regimes.length - 1] ?? null;
+      const prevRegime = regRes.regimes.length >= 2 ? regRes.regimes[regRes.regimes.length - 2] ?? null : null;
+      const regimeFlipped = regime !== null && prevRegime !== null && regime !== prevRegime;
+      let garchVol = null;
+      if (logRets.length >= 40) {
+        try {
+          const gFit = fitGarch11(logRets.slice(-252));
+          const lastG = gFit.series[gFit.series.length - 1];
+          garchVol = typeof lastG === "number" && Number.isFinite(lastG) ? lastG : gFit.unconditionalVol;
+        } catch {
+          garchVol = null;
+        }
+      }
+      let var99 = null;
+      let var99Breach = false;
+      if (logRets.length >= 30) {
+        const trainRets = logRets.slice(Math.max(0, logRets.length - 251), logRets.length - 1);
+        const varRes = computeVaRComparison(trainRets, 0.99);
+        const v99 = varRes.evtVaR > 0 ? varRes.evtVaR : varRes.historicalVaR;
+        if (Number.isFinite(v99) && v99 > 0) {
+          var99 = v99;
+          var99Breach = -logRets[logRets.length - 1] > v99;
+        }
+      }
+      let amihudZ = null;
+      if (n >= 60) {
+        const illiq = [];
+        for (let i = Math.max(1, n - 126); i < n; i++) {
+          const dv = closes[i] * volumes[i];
+          const rAbs = Math.abs(logRets[i - 1] ?? 0);
+          if (dv > 0 && Number.isFinite(rAbs)) {
+            illiq.push(rAbs / dv);
+          }
+        }
+        if (illiq.length >= 30) {
+          const recent = illiq.slice(-21);
+          const muRec = recent.reduce((a, b) => a + b, 0) / recent.length;
+          const muAll = illiq.reduce((a, b) => a + b, 0) / illiq.length;
+          const varAll = illiq.reduce((a, b) => a + (b - muAll) * (b - muAll), 0) / Math.max(1, illiq.length - 1);
+          const sdAll = Math.sqrt(varAll);
+          if (sdAll > 1e-24) {
+            amihudZ = Math.max(-5, Math.min(5, (muRec - muAll) / sdAll));
+          }
+        }
+      }
+      let beta63 = null;
+      let resMomRaw = null;
+      let ivol = null;
+      if (bmReturnsByDate.size >= 25) {
+        const alignedAsset = [];
+        const alignedBm = [];
+        for (let i = 1; i < n; i++) {
+          const br = bmReturnsByDate.get(dates[i]);
+          if (br !== void 0) {
+            alignedAsset.push(logRets[i - 1]);
+            alignedBm.push(br);
+          }
+        }
+        if (alignedAsset.length >= 45) {
+          const betaRes = computeRollingBetaAlpha(
+            alignedAsset,
+            alignedBm,
+            Math.min(63, Math.floor(alignedAsset.length * 0.7))
+          );
+          const lastB = betaRes.beta[betaRes.beta.length - 1];
+          if (typeof lastB === "number" && Number.isFinite(lastB)) {
+            beta63 = lastB;
+          }
+          const bUse = beta63 ?? 1;
+          const tailLen = Math.min(126, alignedAsset.length);
+          const resArr = [];
+          for (let j = alignedAsset.length - tailLen; j < alignedAsset.length; j++) {
+            const a = alignedAsset[j];
+            const b = alignedBm[j];
+            if (a !== null && b !== null) resArr.push(a - bUse * b);
+          }
+          if (resArr.length >= 25) {
+            const sumRes = resArr.reduce((s, x) => s + x, 0);
+            const muRes = sumRes / resArr.length;
+            const varRes = resArr.reduce((s, x) => s + (x - muRes) * (x - muRes), 0) / Math.max(1, resArr.length - 1);
+            const sdDaily = Math.sqrt(varRes);
+            ivol = sdDaily * Math.sqrt(252);
+            resMomRaw = sdDaily > 1e-8 ? sumRes / (sdDaily * Math.sqrt(resArr.length)) : null;
+          }
+        }
+      }
+      let atmIv = null;
+      let vrp = null;
+      let zeroGammaDistPct = null;
+      let optionsAvailable = false;
+      const skipOptions = !includeOptions || sym.endsWith(".NS") || sym.endsWith(".BO") || sym.startsWith("^") || sym.endsWith("=X");
+      if (!skipOptions) {
+        try {
+          const opt = await fetchOptions(sym);
+          if (opt && opt.hasOptions && opt.selectedExpiration && (opt.calls.length > 0 || opt.puts.length > 0)) {
+            const T = timeToExpiryYears(opt.selectedExpiration);
+            const gex = computeGEXAndSkew(opt.calls, opt.puts, opt.spot || last, T, opt.riskFreeRate, opt.dividendYield);
+            optionsAvailable = true;
+            if (Number.isFinite(gex.atmIV) && gex.atmIV > 0) {
+              atmIv = gex.atmIV;
+              if (rv21 !== null && Number.isFinite(rv21)) {
+                vrp = (atmIv - rv21) * 100;
+              }
+            }
+            if (gex.zeroGammaFlip !== null && gex.zeroGammaFlip > 0 && last > 0) {
+              zeroGammaDistPct = (last - gex.zeroGammaFlip) / last;
+            }
+          }
+        } catch {
+          optionsAvailable = false;
+        }
+      }
+      const sparkline = closes.slice(-20);
+      const sector = sectorMap.get(sym) ?? (sym.endsWith(".NS") ? "India Equity" : "Global Equity");
+      return {
+        symbol: sym,
+        sector,
+        last,
+        chg1d,
+        ret21d,
+        ret63d,
+        mom12_1,
+        dist52wHigh,
+        aboveSma50,
+        rv21,
+        rv63,
+        garchVol,
+        regime,
+        regimeFlipped,
+        var99,
+        var99Breach,
+        maxDd1y,
+        amihudZ,
+        beta63,
+        resMomRaw,
+        ivol,
+        atmIv,
+        vrp,
+        zeroGammaDistPct,
+        optionsAvailable,
+        sparkline,
+        provenance: cacheStatus === "HIT" ? "CACHED" : "LIVE"
+      };
+    } catch {
+      return null;
+    }
+  });
+  const rows = [];
+  const failedSymbols = [];
+  for (let i = 0; i < cleanSymbols.length; i++) {
+    const r = results[i];
+    if (r) rows.push(r);
+    else failedSymbols.push(cleanSymbols[i]);
+  }
+  return {
+    rows,
+    failedSymbols,
+    benchmark,
+    scannedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function chooseRangeForDate(fromDate) {
+  const ts = Date.parse(fromDate.slice(0, 10) + "T00:00:00Z");
+  if (!Number.isFinite(ts)) return "2y";
+  const ageDays = (Date.now() - ts) / 864e5;
+  if (ageDays <= 170) return "6mo";
+  if (ageDays <= 350) return "1y";
+  if (ageDays <= 700) return "2y";
+  if (ageDays <= 1800) return "5y";
+  return "10y";
+}
+async function fetchBlotterMtm(requests) {
+  const earliestBySymbol = /* @__PURE__ */ new Map();
+  for (const r of requests) {
+    const sym = sanitizeSymbol(r.symbol);
+    if (!sym) continue;
+    const d = typeof r.fromDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.fromDate) ? r.fromDate : "2024-01-01";
+    const prev = earliestBySymbol.get(sym);
+    if (!prev || d < prev) earliestBySymbol.set(sym, d);
+  }
+  const entries = Array.from(earliestBySymbol.entries()).slice(0, 30);
+  const items = {};
+  const failedSymbols = [];
+  const results = await runWithConcurrency(entries, 4, async ([sym, fromDate]) => {
+    try {
+      const range = chooseRangeForDate(fromDate);
+      const cacheKey = `blotter_mtm:${sym}:${range}`;
+      const { value: hist, cacheStatus } = await marketCache.getOrFetch(
+        cacheKey,
+        3e5,
+        // 5 min TTL
+        () => fetchHistory(sym, range, "1d")
+      );
+      const filteredBars = (hist.bars ?? []).filter((b) => b.time.slice(0, 10) >= fromDate && Number.isFinite(b.high) && Number.isFinite(b.low) && Number.isFinite(b.close)).map((b) => ({
+        time: b.time.slice(0, 10),
+        high: b.high,
+        low: b.low,
+        close: b.splitAdjClose > 0 ? b.splitAdjClose : b.close
+      }));
+      const lastBar = hist.bars?.at(-1);
+      const latestPrice = Number.isFinite(hist.meta?.regularMarketPrice) && hist.meta.regularMarketPrice > 0 ? hist.meta.regularMarketPrice : lastBar && lastBar.splitAdjClose > 0 ? lastBar.splitAdjClose : null;
+      return {
+        sym,
+        payload: {
+          symbol: sym,
+          currency: hist.meta?.currency || "USD",
+          latestPrice,
+          latestDate: lastBar?.time?.slice(0, 10) ?? null,
+          bars: filteredBars,
+          provenance: cacheStatus === "HIT" ? "CACHED" : hist.provenance
+        }
+      };
+    } catch {
+      return { sym, payload: null };
+    }
+  });
+  for (const r of results) {
+    if (r.payload) items[r.sym] = r.payload;
+    else failedSymbols.push(r.sym);
+  }
+  return {
+    items,
+    failedSymbols,
+    fetchedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+
+// src/server/copilotService.ts
+import { GoogleGenAI } from "@google/genai";
+var DEFAULT_GEMINI_MODEL = "gemini-helium";
+var DEPRECATED_GEMINI_RE = /^(gemini-1\.5|gemini-2\.0|gemini-pro$|gemini-1\.0)/i;
+var SAFE_MODEL_RE = /^[a-zA-Z0-9._\-:/]{1,96}$/;
+var SYSTEM_PROMPT = [
+  "You are an institutional quantitative analyst embedded inside Meridian Quant Terminal.",
+  "Always ground numeric claims strictly in the provided LIVE_TELEMETRY JSON block when present.",
+  "If a metric is missing, null, or low-sample, explicitly state that it is unavailable rather than fabricating a number.",
+  "Use concise Markdown structure: brief headings, crisp bullet points, compact hairline tables when comparing figures, and standard LaTeX math ($...$ inline, $$...$$ block) for quantitative formulas.",
+  "Focus on risk-adjusted framing: volatility regime, tail risk (EVT/GPD VaR & ES), dealer gamma positioning (\u03B3-flip, walls, VRP), factor beta/R\xB2, and asymmetric payoff structure.",
+  "Keep responses tight, scannable, and free of filler."
+].join("\n");
+function isPrivateOrMetadataHost(hostname) {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "metadata.google.internal" || h === "metadata" || h === "0.0.0.0" || h === "::" || h === "::1") {
+    return true;
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if (a === 169 && b === 254) return true;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 0) return true;
+  return false;
+}
+function validateOpenAIBaseUrl(raw) {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) {
+    return { ok: false, reason: "OpenAI-compatible Base URL is empty." };
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, reason: "Invalid Base URL format." };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: "URL credentials are not allowed." };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocalDev = host === "localhost" || host === "127.0.0.1";
+  const isTailscale = host.endsWith(".ts.net");
+  if (parsed.protocol === "http:") {
+    if (!isLocalDev && !isTailscale) {
+      return {
+        ok: false,
+        reason: "Plain HTTP is only permitted for localhost, 127.0.0.1, or *.ts.net endpoints. Use HTTPS for remote hosts."
+      };
+    }
+  } else if (parsed.protocol === "https:") {
+    if (isPrivateOrMetadataHost(host)) {
+      return {
+        ok: false,
+        reason: "Private network and cloud metadata endpoints are blocked."
+      };
+    }
+  } else {
+    return { ok: false, reason: "Only https:// or local http:// endpoints are allowed." };
+  }
+  return { ok: true, url: parsed.toString().replace(/\/+$/, "") };
+}
+function buildConversationPrompt(messages, contextJson) {
+  const cleaned = messages.filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim().length > 0).slice(-16);
+  const lines = [];
+  if (contextJson && contextJson.trim().length > 0) {
+    const capped = contextJson.slice(0, 12500);
+    lines.push("LIVE_TELEMETRY_JSON:");
+    lines.push("```json");
+    lines.push(capped);
+    lines.push("```");
+    lines.push("");
+  }
+  for (const m of cleaned) {
+    lines.push(`${m.role === "user" ? "USER" : "ASSISTANT"}: ${m.content.trim().slice(0, 6e3)}`);
+  }
+  return lines.join("\n");
+}
+function resolveGeminiModel(requested) {
+  const raw = (requested ?? "").trim();
+  if (!raw) return DEFAULT_GEMINI_MODEL;
+  if (!SAFE_MODEL_RE.test(raw) || DEPRECATED_GEMINI_RE.test(raw)) {
+    return DEFAULT_GEMINI_MODEL;
+  }
+  return raw;
+}
+function getCopilotServerStatus() {
+  const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
+  const hasOpenAiKey = Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim().length > 0);
+  const defaultOpenAiBaseUrl = (process.env.OPENAI_BASE_URL ?? "").trim();
+  const defaultOpenAiModel = (process.env.OPENAI_MODEL ?? "").trim();
+  return {
+    geminiConfigured: hasGeminiKey,
+    openaiConfigured: hasOpenAiKey || Boolean(defaultOpenAiBaseUrl),
+    defaultGeminiModel: DEFAULT_GEMINI_MODEL,
+    defaultOpenAiBaseUrl,
+    defaultOpenAiModel
+  };
+}
+async function streamCopilotChat(req, write) {
+  const provider = req.provider === "openai-compatible" ? "openai-compatible" : "gemini";
+  const messages = Array.isArray(req.messages) ? req.messages : [];
+  if (messages.length === 0 || !messages.some((m) => m.role === "user" && m.content?.trim())) {
+    write({ error: "Provide at least one non-empty user message." });
+    return;
+  }
+  if (provider === "gemini") {
+    const apiKey2 = (process.env.GEMINI_API_KEY ?? "").trim();
+    if (!apiKey2) {
+      write({
+        error: "GEMINI_API_KEY is not configured in the server environment. Add it via Secrets / environment variables."
+      });
+      return;
+    }
+    const model2 = resolveGeminiModel(req.model);
+    const input = buildConversationPrompt(messages, req.contextJson);
+    const ai = new GoogleGenAI({
+      apiKey: apiKey2,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+    });
+    const stream = await ai.interactions.create({
+      model: model2,
+      input,
+      system_instruction: SYSTEM_PROMPT,
+      stream: true,
+      store: false
+    });
+    for await (const chunk of stream) {
+      if (req.signal?.aborted) break;
+      const ev = chunk;
+      if (ev.event_type === "content.delta" && ev.delta?.type === "text" && typeof ev.delta.text === "string") {
+        write({ delta: ev.delta.text });
+      }
+    }
+    if (!req.signal?.aborted) {
+      write({ done: true, provider: "gemini", model: model2 });
+    }
+    return;
+  }
+  const rawBaseUrl = req.baseUrl?.trim() || process.env.OPENAI_BASE_URL?.trim() || "";
+  const validation = validateOpenAIBaseUrl(rawBaseUrl);
+  if (!validation.ok || !validation.url) {
+    write({ error: validation.reason || "Invalid OpenAI-compatible Base URL." });
+    return;
+  }
+  const baseUrl = validation.url;
+  const endpoint = baseUrl.endsWith("/chat/completions") ? baseUrl : baseUrl.endsWith("/v1") ? `${baseUrl}/chat/completions` : `${baseUrl}/v1/chat/completions`;
+  const model = req.model?.trim() || process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini";
+  if (!SAFE_MODEL_RE.test(model)) {
+    write({ error: "Invalid model identifier." });
+    return;
+  }
+  const apiKey = (process.env.OPENAI_API_KEY ?? "").trim();
+  const headers = {
+    "Content-Type": "application/json"
+  };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  const sysContent = req.contextJson?.trim() ? `${SYSTEM_PROMPT}
+
+LIVE_TELEMETRY_JSON:
+\`\`\`json
+${req.contextJson.slice(0, 12500)}
+\`\`\`` : SYSTEM_PROMPT;
+  const temp = typeof req.temperature === "number" && Number.isFinite(req.temperature) ? Math.max(0, Math.min(2, req.temperature)) : 0.2;
+  const upstream = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    signal: req.signal,
+    body: JSON.stringify({
+      model,
+      stream: true,
+      temperature: temp,
+      messages: [
+        { role: "system", content: sysContent },
+        ...messages.slice(-16).map((m) => ({
+          role: m.role === "assistant" ? "assistant" : "user",
+          content: String(m.content ?? "").slice(0, 6e3)
+        }))
+      ]
+    })
+  });
+  if (!upstream.ok || !upstream.body) {
+    const errText = await upstream.text().catch(() => "");
+    write({
+      error: `Upstream endpoint returned HTTP ${upstream.status}${errText ? `: ${errText.slice(0, 200)}` : ""}`
+    });
+    return;
+  }
+  const reader = upstream.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    if (req.signal?.aborted) {
+      await reader.cancel().catch(() => {
+      });
+      break;
+    }
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:")) continue;
+      const dataStr = line.slice(5).trim();
+      if (!dataStr) continue;
+      if (dataStr === "[DONE]") {
+        write({ done: true, provider: "openai-compatible", model });
+        return;
+      }
+      try {
+        const parsed = JSON.parse(dataStr);
+        const delta = parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.text;
+        if (typeof delta === "string" && delta.length > 0) {
+          write({ delta });
+        }
+      } catch {
+      }
+    }
+  }
+  if (!req.signal?.aborted) {
+    write({ done: true, provider: "openai-compatible", model });
+  }
 }
 
 // src/server/tickHub.ts
@@ -1647,13 +3805,28 @@ async function startServer() {
         return res.status(400).json({ error: "Invalid primary ticker symbol." });
       }
       const rawPeers = typeof req.query.peers === "string" ? req.query.peers : "^GSPC,^VIX,^TNX,DX-Y.NYB,QQQ";
-      const peers = rawPeers.split(",").map((s) => sanitizeSymbol(s)).filter((s) => s !== null).slice(0, 8);
+      const peers = rawPeers.split(",").map((s) => sanitizeSymbol(s)).filter((s) => s !== null).slice(0, 14);
       const range = sanitizeRange(req.query.range ?? "2y");
       const data = await fetchMulti(primary, peers, range);
       res.setHeader("X-Cache", data.provenance === "CACHED" ? "HIT" : "MISS");
       return res.json(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to fetch multi-asset series.";
+      return res.status(502).json({ error: msg });
+    }
+  });
+  app.get("/api/market/credit", async (req, res) => {
+    try {
+      const symbol = sanitizeSymbol(req.query.symbol ?? "AAPL");
+      if (!symbol) {
+        return res.status(400).json({ error: "Invalid ticker symbol." });
+      }
+      const range = sanitizeRange(req.query.range ?? "2y");
+      const data = await fetchCreditData(symbol, range);
+      res.setHeader("X-Cache", data.provenance === "CACHED" ? "HIT" : "MISS");
+      return res.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to fetch credit and yield curve data.";
       return res.status(502).json({ error: msg });
     }
   });
@@ -1701,6 +3874,89 @@ async function startServer() {
       return res.status(502).json({ error: msg });
     }
   });
+  app.get("/api/market/watchlist", async (req, res) => {
+    try {
+      const raw = typeof req.query.symbols === "string" ? req.query.symbols : "";
+      const symbols = raw.split(",").map((s) => sanitizeSymbol(s)).filter((s) => s !== null).slice(0, 30);
+      if (symbols.length === 0) {
+        return res.json({ items: [], provenance: "LIVE", fetchedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      }
+      const data = await fetchWatchlistBatch(symbols);
+      res.setHeader("X-Cache", data.provenance === "CACHED" ? "HIT" : "MISS");
+      return res.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to fetch watchlist batch.";
+      return res.status(502).json({ error: msg });
+    }
+  });
+  app.post("/api/market/signals", async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const rawSymbols = Array.isArray(body.symbols) ? body.symbols : [];
+      const symbols = rawSymbols.map((s) => sanitizeSymbol(s)).filter((s) => s !== null).slice(0, 25);
+      const includeOptions = body.includeOptions !== false;
+      if (symbols.length === 0) {
+        return res.json({
+          snapshots: [],
+          scannedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          stats: { total: 0, succeeded: 0, optionsCovered: 0, failedSymbols: [] }
+        });
+      }
+      const data = await fetchSignalsBatch(symbols, includeOptions);
+      return res.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to scan signals.";
+      return res.status(502).json({ error: msg });
+    }
+  });
+  app.get("/api/market/signals", async (req, res) => {
+    try {
+      const raw = typeof req.query.symbols === "string" ? req.query.symbols : "";
+      const symbols = raw.split(",").map((s) => sanitizeSymbol(s)).filter((s) => s !== null).slice(0, 25);
+      const includeOptions = req.query.includeOptions !== "false";
+      if (symbols.length === 0) {
+        return res.json({
+          snapshots: [],
+          scannedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          stats: { total: 0, succeeded: 0, optionsCovered: 0, failedSymbols: [] }
+        });
+      }
+      const data = await fetchSignalsBatch(symbols, includeOptions);
+      return res.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to scan signals.";
+      return res.status(502).json({ error: msg });
+    }
+  });
+  app.post("/api/market/scan", async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const rawSymbols = Array.isArray(body.symbols) ? body.symbols : [];
+      const symbols = rawSymbols.map((s) => sanitizeSymbol(s)).filter((s) => s !== null).slice(0, 20);
+      if (symbols.length === 0) {
+        return res.json({
+          rows: [],
+          failedSymbols: [],
+          benchmark: "^GSPC",
+          scannedAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+      }
+      const benchmark = sanitizeSymbol(body.benchmark ?? "^GSPC") ?? "^GSPC";
+      const rawUniv = typeof body.universeId === "string" ? body.universeId : void 0;
+      const validUniv = rawUniv === "NIFTY50" || rawUniv === "NASDAQ100" || rawUniv === "SP500_SECTORS" || rawUniv === "CUSTOM" ? rawUniv : void 0;
+      const includeOptions = body.includeOptions === true;
+      const data = await fetchUniverseScanChunk({
+        symbols,
+        benchmark,
+        universeId: validUniv,
+        includeOptions
+      });
+      return res.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to scan universe chunk.";
+      return res.status(502).json({ error: msg });
+    }
+  });
   app.get("/api/market/search", async (req, res) => {
     try {
       const q = typeof req.query.q === "string" ? req.query.q.slice(0, 32) : "";
@@ -1708,6 +3964,85 @@ async function startServer() {
       return res.json({ results });
     } catch {
       return res.json({ results: [] });
+    }
+  });
+  app.post("/api/market/blotter-mtm", async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const rawItems = Array.isArray(body.items) ? body.items : [];
+      const requests = rawItems.map((item) => {
+        if (!item || typeof item !== "object") return null;
+        const rec = item;
+        const sym = sanitizeSymbol(rec.symbol ?? "");
+        const fromDate = typeof rec.fromDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(rec.fromDate) ? rec.fromDate : "2024-01-01";
+        return sym ? { symbol: sym, fromDate } : null;
+      }).filter((x) => x !== null).slice(0, 60);
+      if (requests.length === 0) {
+        return res.json({ items: {}, failedSymbols: [], fetchedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      }
+      const data = await fetchBlotterMtm(requests);
+      return res.json(data);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to fetch blotter MTM bars.";
+      return res.status(502).json({ error: msg });
+    }
+  });
+  app.get("/api/copilot/status", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json(getCopilotServerStatus());
+  });
+  app.post("/api/copilot/chat", async (req, res) => {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const provider = body.provider === "openai-compatible" ? "openai-compatible" : "gemini";
+    const model = typeof body.model === "string" ? body.model : void 0;
+    const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl : void 0;
+    const temperature = typeof body.temperature === "number" ? body.temperature : void 0;
+    const contextJson = typeof body.contextJson === "string" ? body.contextJson.slice(0, 14e3) : void 0;
+    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+    const messages = rawMessages.filter((m) => {
+      if (!m || typeof m !== "object") return false;
+      const rec = m;
+      return (rec.role === "user" || rec.role === "assistant") && typeof rec.content === "string";
+    }).slice(-16).map((m) => ({ role: m.role, content: m.content.slice(0, 8e3) }));
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+    const controller = new AbortController();
+    let closed = false;
+    req.on("close", () => {
+      closed = true;
+      controller.abort();
+    });
+    const writeEvent = (ev) => {
+      if (closed || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(ev)}
+
+`);
+    };
+    try {
+      await streamCopilotChat(
+        {
+          provider,
+          model,
+          baseUrl,
+          temperature,
+          messages,
+          contextJson,
+          signal: controller.signal
+        },
+        writeEvent
+      );
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        const msg = err instanceof Error ? err.message : "Co-Pilot inference request failed.";
+        writeEvent({ error: msg });
+      }
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
     }
   });
   if (!isProd) {

@@ -4,11 +4,20 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import { EquationItem, HistoryResponse, PriceMode, ThemeMode } from '../../lib/quant/types';
 import { selectPriceSeries } from '../../lib/quant/stats';
 import { computeDrawdowns } from '../../lib/quant/volatility';
+import { evaluateFormulaSeries, type SeriesBindings } from '../../lib/quant/script-engine';
 import { SyncedChart } from '../charts/SyncedChart';
 import { Panel } from '../terminal/Panel';
 import { EquationDrawer } from '../terminal/EquationDrawer';
 import { EarningsCalibrationStrip } from '../terminal/EarningsCalibrationStrip';
-import { baseAxisStyle, baseTooltipStyle, fmtNum, fmtPct, getChartPalette } from '../../lib/format';
+import { fmtNum, fmtPct } from '../../lib/format';
+import {
+  TERMINAL_MONO_STACK,
+  TERMINAL_TOKENS,
+  buildTerminalTooltip,
+  getMinimalDataZoom,
+  getRightYAxisDefaults,
+  getTerminalXAxisDefaults,
+} from '../../lib/charts/terminal-theme';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
 
 interface SynthWorkspaceProps {
@@ -17,7 +26,7 @@ interface SynthWorkspaceProps {
   priceMode: PriceMode;
 }
 
-type SynthModuleId =
+type SynthBuiltinModuleId =
   | 'price_regimes'
   | 'garch_ewma_vol'
   | 'rolling_beta'
@@ -26,7 +35,9 @@ type SynthModuleId =
   | 'har_rv_forecast'
   | 'volume_intensity';
 
-const MODULE_META: Record<SynthModuleId, { title: string; subtitle: string }> = {
+type SynthModuleId = SynthBuiltinModuleId | `script:${string}`;
+
+const MODULE_META: Record<SynthBuiltinModuleId, { title: string; subtitle: string }> = {
   price_regimes: { title: 'Price & 3-State Volatility Regimes', subtitle: 'Close series shaded by active EM GMM volatility state' },
   garch_ewma_vol: { title: 'Realized, EWMA & GARCH(1,1) Volatility', subtitle: 'Annualized conditional volatility models' },
   rolling_beta: { title: 'Rolling 63d OLS Beta & R²', subtitle: 'Factor sensitivity vs. active benchmark' },
@@ -36,7 +47,7 @@ const MODULE_META: Record<SynthModuleId, { title: string; subtitle: string }> = 
   volume_intensity: { title: 'Trading Volume Intensity', subtitle: 'Bar volume colored by close vs. open' },
 };
 
-const ALL_MODULES = Object.keys(MODULE_META) as SynthModuleId[];
+const ALL_MODULES = Object.keys(MODULE_META) as SynthBuiltinModuleId[];
 
 const PRESETS: { id: string; label: string; panes: SynthModuleId[] }[] = [
   { id: 'tail_regime', label: 'Tail & Regime Monitor', panes: ['price_regimes', 'garch_ewma_vol', 'drawdown'] },
@@ -51,7 +62,12 @@ function loadInitialPanes(): SynthModuleId[] {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as SynthModuleId[];
-      if (Array.isArray(parsed) && parsed.length >= 2 && parsed.length <= 4 && parsed.every((k) => k in MODULE_META)) {
+      if (
+        Array.isArray(parsed) &&
+        parsed.length >= 2 &&
+        parsed.length <= 4 &&
+        parsed.every((k) => k in MODULE_META || (typeof k === 'string' && k.startsWith('script:')))
+      ) {
         return parsed;
       }
     }
@@ -65,10 +81,27 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
   const [panes, setPanes] = useState<SynthModuleId[]>(loadInitialPanes);
   const quantContext = useQuantStore((s) => s.quantContext);
   const regimeFilter = useQuantStore((s) => s.regimeFilter);
+  const savedScripts = useQuantStore((s) => s.savedScripts);
 
-  const p = getChartPalette(theme);
-  const axis = baseAxisStyle(theme);
-  const tooltip = baseTooltipStyle(theme);
+  const t = TERMINAL_TOKENS[theme];
+  const xBase = getTerminalXAxisDefaults(theme);
+  const yRight = getRightYAxisDefaults(theme, 'right');
+
+  const baseTooltip = (
+    valueFormatter?: (val: unknown, seriesName: string) => string,
+  ) => ({
+    trigger: 'axis' as const,
+    confine: true,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
+    padding: 0,
+    extraCssText: 'box-shadow:none;',
+    axisPointer: {
+      type: 'line' as const,
+      lineStyle: { color: t.crosshair, width: 1, type: 'dashed' as const },
+    },
+    formatter: buildTerminalTooltip(theme, valueFormatter),
+  });
 
   useEffect(() => {
     try {
@@ -87,21 +120,105 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
       value: b.volume,
       itemStyle: {
         color: b.close >= b.open
-          ? (theme === 'dark' ? 'rgba(16,185,129,0.65)' : 'rgba(4,120,87,0.65)')
-          : (theme === 'dark' ? 'rgba(244,63,94,0.65)' : 'rgba(190,18,60,0.65)'),
+          ? (theme === 'dark' ? 'rgba(18,184,134,0.62)' : 'rgba(11,122,75,0.58)')
+          : (theme === 'dark' ? 'rgba(240,68,82,0.62)' : 'rgba(201,42,62,0.58)'),
       },
     }));
     return { dates, closes, dd: dd.series, volumes };
   }, [history.bars, priceMode, theme]);
 
+  const scriptBindings = useMemo<SeriesBindings>(() => {
+    const bars = history.bars;
+    const n = bars.length;
+    const closes = seriesData.closes;
+    const opens = bars.map((b) => b.open);
+    const highs = bars.map((b) => b.high);
+    const lows = bars.map((b) => b.low);
+    const vols = bars.map((b) => b.volume);
+    const rets = closes.map((c, i) => (i === 0 || closes[i - 1] <= 0 || c <= 0 ? NaN : Math.log(c / closes[i - 1])));
+    const retOffset = quantContext ? n - quantContext.returnDates.length : 0;
+    const padAlign = (arr: (number | null)[] | undefined): (number | null)[] => {
+      if (!arr) return new Array(n).fill(null);
+      if (arr.length === n) return arr;
+      const out = new Array<number | null>(n).fill(null);
+      for (let i = 0; i < arr.length; i++) {
+        const idx = i + retOffset;
+        if (idx >= 0 && idx < n) out[idx] = arr[i];
+      }
+      return out;
+    };
+    return {
+      length: n,
+      close: closes,
+      high: highs,
+      low: lows,
+      vars: {
+        open: opens,
+        high: highs,
+        low: lows,
+        close: closes,
+        volume: vols,
+        ret: rets,
+        vwap: closes,
+        amihud: bars.map((b, i) => (b.dollarVolume > 0 && Number.isFinite(rets[i]) ? Math.abs(rets[i]) / b.dollarVolume : NaN)),
+        spread: bars.map((b) => (b.high > b.low && b.low > 0 ? Math.log(b.high / b.low) : 0)),
+        rv21: quantContext?.rv21 ?? [],
+        ewma: quantContext?.ewmaVol ?? [],
+        garch: quantContext?.garchVol ?? [],
+        harrv: quantContext?.harRvFitted ?? [],
+        regime: (quantContext?.barRegimes ?? []).map((r) => (r === null ? NaN : r)),
+        dd: seriesData.dd,
+        bm: closes,
+        bm_ret: rets,
+        res: padAlign(quantContext?.residualReturns),
+        beta: padAlign(quantContext?.rollingBeta),
+      },
+    };
+  }, [history.bars, seriesData, quantContext]);
+
+  const getModuleMeta = (mod: SynthModuleId): { title: string; subtitle: string } => {
+    if (mod.startsWith('script:')) {
+      const id = mod.slice(7);
+      const found = savedScripts.find((s) => s.id === id);
+      return found
+        ? { title: `Custom Script: ${found.name}`, subtitle: found.formula }
+        : { title: 'Custom Script (Missing)', subtitle: 'Script deleted or unavailable' };
+    }
+    return MODULE_META[mod as SynthBuiltinModuleId];
+  };
+
   const buildOption = (mod: SynthModuleId, isBottom: boolean): EChartsCoreOption => {
-    const gridBottom = isBottom ? 48 : 22;
+    const gridBottom = isBottom ? 44 : 22;
     const zoom: Record<string, unknown>[] = isBottom
       ? [
           { type: 'inside', start: 0, end: 100 },
-          { type: 'slider', height: 15, bottom: 4, borderColor: p.border },
+          getMinimalDataZoom(theme, 0),
         ]
       : [{ type: 'inside', start: 0, end: 100 }];
+
+    if (mod.startsWith('script:')) {
+      const id = mod.slice(7);
+      const found = savedScripts.find((s) => s.id === id);
+      const ev = found ? evaluateFormulaSeries(found.formula, scriptBindings) : null;
+      const values = ev && ev.ok ? ev.values.map((v) => (Number.isFinite(v) ? v : null)) : [];
+      return {
+        animation: false,
+        tooltip: baseTooltip((v) => (typeof v === 'number' ? fmtNum(v, 4) : '—')),
+        grid: { left: 12, right: 58, top: 14, bottom: gridBottom },
+        xAxis: { type: 'category', data: seriesData.dates, ...xBase },
+        yAxis: { type: 'value', ...yRight },
+        dataZoom: zoom,
+        series: [
+          {
+            name: found ? found.name : 'Script',
+            type: 'line',
+            data: values,
+            showSymbol: false,
+            lineStyle: { color: t.series[4], width: 1.5 },
+          },
+        ],
+      };
+    }
 
     if (mod === 'price_regimes') {
       const markAreas: [{ xAxis: string; itemStyle: { color: string } }, { xAxis: string }][] = [];
@@ -117,7 +234,7 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
                 {
                   xAxis: seriesData.dates[start],
                   itemStyle: {
-                    color: cur === 0 ? p.regimeLow : cur === 2 ? p.regimeHigh : 'rgba(6,182,212,0.14)',
+                    color: cur === 0 ? t.regimeLowBg : cur === 2 ? t.regimeStressBg : 'rgba(34,184,207,0.08)',
                   },
                 },
                 { xAxis: seriesData.dates[i - 1] },
@@ -130,10 +247,10 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
       }
       return {
         animation: false,
-        tooltip: { ...tooltip, trigger: 'axis' },
-        grid: { left: 56, right: 16, top: 18, bottom: gridBottom },
-        xAxis: { type: 'category', data: seriesData.dates, ...axis },
-        yAxis: { type: 'value', scale: true, ...axis, splitNumber: 3 },
+        tooltip: baseTooltip((v) => (typeof v === 'number' ? fmtNum(v, 2) : '—')),
+        grid: { left: 12, right: 58, top: 14, bottom: gridBottom },
+        xAxis: { type: 'category', data: seriesData.dates, ...xBase },
+        yAxis: { type: 'value', scale: true, ...yRight, splitNumber: 3 },
         dataZoom: zoom,
         series: [
           {
@@ -141,7 +258,7 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
             type: 'line',
             data: seriesData.closes,
             showSymbol: false,
-            lineStyle: { color: p.amber, width: 1.6 },
+            lineStyle: { color: t.accentPrimary, width: 1.6 },
             markArea: markAreas.length > 0 ? { silent: true, data: markAreas } : undefined,
           },
         ],
@@ -151,16 +268,24 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
     if (mod === 'garch_ewma_vol') {
       return {
         animation: false,
-        legend: { type: 'scroll', top: 0, left: 8, right: 8, textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' } },
-        tooltip: { ...tooltip, trigger: 'axis', valueFormatter: (v: unknown) => (typeof v === 'number' ? fmtPct(v, 2) : '—') },
-        grid: { left: 56, right: 16, top: 28, bottom: gridBottom },
-        xAxis: { type: 'category', data: seriesData.dates, ...axis },
-        yAxis: { type: 'value', ...axis, axisLabel: { ...axis.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` } },
+        legend: {
+          type: 'scroll',
+          top: 2,
+          left: 10,
+          right: 64,
+          itemWidth: 10,
+          itemHeight: 3,
+          textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
+        },
+        tooltip: baseTooltip((v) => (typeof v === 'number' ? fmtPct(v, 2) : '—')),
+        grid: { left: 12, right: 58, top: 26, bottom: gridBottom },
+        xAxis: { type: 'category', data: seriesData.dates, ...xBase },
+        yAxis: { type: 'value', ...yRight, axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` } },
         dataZoom: zoom,
         series: [
-          { name: 'RV(21d)', type: 'line', data: quantContext?.rv21 ?? [], showSymbol: false, lineStyle: { color: p.cyan, width: 1.4 } },
-          { name: 'EWMA', type: 'line', data: quantContext ? [null, ...quantContext.ewmaVol] : [], showSymbol: false, lineStyle: { color: p.emerald, width: 1.3 } },
-          { name: 'GARCH(1,1)', type: 'line', data: quantContext ? [null, ...quantContext.garchVol] : [], showSymbol: false, lineStyle: { color: p.rose, width: 1.5 } },
+          { name: 'RV(21d)', type: 'line', data: quantContext?.rv21 ?? [], showSymbol: false, lineStyle: { color: t.series[3], width: 1.4 } },
+          { name: 'EWMA', type: 'line', data: quantContext ? [null, ...quantContext.ewmaVol] : [], showSymbol: false, lineStyle: { color: t.pos, width: 1.3 } },
+          { name: 'GARCH(1,1)', type: 'line', data: quantContext ? [null, ...quantContext.garchVol] : [], showSymbol: false, lineStyle: { color: t.neg, width: 1.5 } },
         ],
       };
     }
@@ -168,15 +293,23 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
     if (mod === 'rolling_beta') {
       return {
         animation: false,
-        legend: { type: 'scroll', top: 0, left: 8, right: 8, textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' } },
-        tooltip: { ...tooltip, trigger: 'axis', valueFormatter: (v: unknown) => (typeof v === 'number' ? fmtNum(v, 3) : '—') },
-        grid: { left: 56, right: 16, top: 28, bottom: gridBottom },
-        xAxis: { type: 'category', data: quantContext?.returnDates ?? [], ...axis },
-        yAxis: { type: 'value', scale: true, ...axis, splitNumber: 3 },
+        legend: {
+          type: 'scroll',
+          top: 2,
+          left: 10,
+          right: 64,
+          itemWidth: 10,
+          itemHeight: 3,
+          textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
+        },
+        tooltip: baseTooltip((v) => (typeof v === 'number' ? fmtNum(v, 3) : '—')),
+        grid: { left: 12, right: 58, top: 26, bottom: gridBottom },
+        xAxis: { type: 'category', data: quantContext?.returnDates ?? [], ...xBase },
+        yAxis: { type: 'value', scale: true, ...yRight, splitNumber: 3 },
         dataZoom: zoom,
         series: [
-          { name: `β (${quantContext?.benchmarkSymbol ?? '^GSPC'})`, type: 'line', data: quantContext?.rollingBeta ?? [], showSymbol: false, lineStyle: { color: p.amber, width: 1.5 } },
-          { name: 'R² (63d)', type: 'line', data: quantContext?.rollingR2 ?? [], showSymbol: false, lineStyle: { color: p.cyan, width: 1.2, type: 'dashed' } },
+          { name: `β (${quantContext?.benchmarkSymbol ?? '^GSPC'})`, type: 'line', data: quantContext?.rollingBeta ?? [], showSymbol: false, lineStyle: { color: t.accentPrimary, width: 1.5 } },
+          { name: 'R² (63d)', type: 'line', data: quantContext?.rollingR2 ?? [], showSymbol: false, lineStyle: { color: t.series[3], width: 1.2, type: 'dashed' } },
         ],
       };
     }
@@ -184,10 +317,10 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
     if (mod === 'drawdown') {
       return {
         animation: false,
-        tooltip: { ...tooltip, trigger: 'axis', valueFormatter: (v: unknown) => (typeof v === 'number' ? fmtPct(v, 2) : '—') },
-        grid: { left: 56, right: 16, top: 14, bottom: gridBottom },
-        xAxis: { type: 'category', data: seriesData.dates, ...axis },
-        yAxis: { type: 'value', max: 0, ...axis, axisLabel: { ...axis.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` } },
+        tooltip: baseTooltip((v) => (typeof v === 'number' ? fmtPct(v, 2) : '—')),
+        grid: { left: 12, right: 58, top: 14, bottom: gridBottom },
+        xAxis: { type: 'category', data: seriesData.dates, ...xBase },
+        yAxis: { type: 'value', max: 0, ...yRight, axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` } },
         dataZoom: zoom,
         series: [
           {
@@ -195,8 +328,8 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
             type: 'line',
             data: seriesData.dd,
             showSymbol: false,
-            lineStyle: { color: p.rose, width: 1.4 },
-            areaStyle: { color: theme === 'dark' ? 'rgba(244,63,94,0.2)' : 'rgba(190,18,60,0.16)' },
+            lineStyle: { color: t.neg, width: 1.4 },
+            areaStyle: { color: theme === 'dark' ? 'rgba(240,68,82,0.16)' : 'rgba(201,42,62,0.12)' },
           },
         ],
       };
@@ -206,10 +339,10 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
       const resid = quantContext?.residualReturns ?? [];
       return {
         animation: false,
-        tooltip: { ...tooltip, trigger: 'axis', valueFormatter: (v: unknown) => (typeof v === 'number' ? fmtPct(v, 2, true) : '—') },
-        grid: { left: 56, right: 16, top: 14, bottom: gridBottom },
-        xAxis: { type: 'category', data: quantContext?.returnDates ?? [], ...axis },
-        yAxis: { type: 'value', ...axis, axisLabel: { ...axis.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(1)}%` } },
+        tooltip: baseTooltip((v) => (typeof v === 'number' ? fmtPct(v, 2, true) : '—')),
+        grid: { left: 12, right: 58, top: 14, bottom: gridBottom },
+        xAxis: { type: 'category', data: quantContext?.returnDates ?? [], ...xBase },
+        yAxis: { type: 'value', ...yRight, axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(1)}%` } },
         dataZoom: zoom,
         series: [
           {
@@ -217,7 +350,7 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
             type: 'bar',
             data: resid.map((v) => ({
               value: v ?? 0,
-              itemStyle: { color: (v ?? 0) >= 0 ? p.cyan : p.rose },
+              itemStyle: { color: (v ?? 0) >= 0 ? t.series[3] : t.neg },
             })),
           },
         ],
@@ -227,24 +360,33 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
     if (mod === 'har_rv_forecast') {
       return {
         animation: false,
-        tooltip: { ...tooltip, trigger: 'axis', valueFormatter: (v: unknown) => (typeof v === 'number' ? fmtPct(v, 2) : '—') },
-        grid: { left: 56, right: 16, top: 18, bottom: gridBottom },
-        xAxis: { type: 'category', data: seriesData.dates, ...axis },
-        yAxis: { type: 'value', ...axis, axisLabel: { ...axis.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` } },
+        legend: {
+          type: 'scroll',
+          top: 2,
+          left: 10,
+          right: 64,
+          itemWidth: 10,
+          itemHeight: 3,
+          textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
+        },
+        tooltip: baseTooltip((v) => (typeof v === 'number' ? fmtPct(v, 2) : '—')),
+        grid: { left: 12, right: 58, top: 26, bottom: gridBottom },
+        xAxis: { type: 'category', data: seriesData.dates, ...xBase },
+        yAxis: { type: 'value', ...yRight, axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` } },
         dataZoom: zoom,
         series: [
-          { name: 'HAR-RV Fitted', type: 'line', data: quantContext?.harRvFitted ?? [], showSymbol: false, lineStyle: { color: p.amber, width: 1.5 } },
-          { name: 'RV(21d)', type: 'line', data: quantContext?.rv21 ?? [], showSymbol: false, lineStyle: { color: p.cyan, width: 1.2, type: 'dashed' } },
+          { name: 'HAR-RV Fitted', type: 'line', data: quantContext?.harRvFitted ?? [], showSymbol: false, lineStyle: { color: t.accentPrimary, width: 1.5 } },
+          { name: 'RV(21d)', type: 'line', data: quantContext?.rv21 ?? [], showSymbol: false, lineStyle: { color: t.series[3], width: 1.2, type: 'dashed' } },
         ],
       };
     }
 
     return {
       animation: false,
-      tooltip: { ...tooltip, trigger: 'axis' },
-      grid: { left: 56, right: 16, top: 14, bottom: gridBottom },
-      xAxis: { type: 'category', data: seriesData.dates, ...axis },
-      yAxis: { type: 'value', ...axis, splitNumber: 2 },
+      tooltip: baseTooltip((v) => (typeof v === 'number' ? fmtNum(v, 0) : '—')),
+      grid: { left: 12, right: 58, top: 14, bottom: gridBottom },
+      xAxis: { type: 'category', data: seriesData.dates, ...xBase },
+      yAxis: { type: 'value', ...yRight, splitNumber: 2 },
       dataZoom: zoom,
       series: [{ name: 'Volume', type: 'bar', data: seriesData.volumes }],
     };
@@ -289,16 +431,16 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
   ];
 
   return (
-    <div className="flex flex-col min-w-0">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b t-border t-surface px-3 py-1.5">
+    <div className="flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-panel)] px-3 py-1.5 min-h-[34px]">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[10px] font-mono t-text-muted uppercase">Presets:</span>
+          <span className="text-[10px] font-medium uppercase tracking-[0.06em] text-[var(--text-muted)]">Presets</span>
           {PRESETS.map((pr) => (
             <button
               key={pr.id}
               type="button"
               onClick={() => setPanes(pr.panes)}
-              className="num rounded-sm border t-border t-surface-alt px-2 py-0.5 text-[10px] t-text hover:border-[var(--accent-amber)] hover:text-[var(--accent-amber)] cursor-pointer"
+              className="h-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
             >
               {pr.label}
             </button>
@@ -308,82 +450,91 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
           type="button"
           disabled={panes.length >= 4}
           onClick={addPane}
-          className="flex items-center gap-1 rounded-sm border border-[var(--accent-amber)] bg-[var(--accent-amber-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-amber)] disabled:opacity-40 cursor-pointer"
+          className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] disabled:opacity-40 cursor-pointer transition-colors"
         >
           <Plus className="h-3 w-3" /> Add Pane ({panes.length}/4)
         </button>
       </div>
 
-      <div className="p-2 flex flex-col gap-2">
-        {panes.map((mod, idx) => (
-          <Panel
-            key={`${mod}-${idx}`}
-            title={MODULE_META[mod].title}
-            subtitle={MODULE_META[mod].subtitle}
-            actions={
-              <div className="flex items-center gap-1">
-                <select
-                  value={mod}
-                  aria-label={`Select module for pane ${idx + 1}`}
-                  onChange={(e) => {
-                    const nextMod = e.target.value as SynthModuleId;
-                    setPanes((prev) => prev.map((m, i) => (i === idx ? nextMod : m)));
-                  }}
-                  className="num rounded-sm border t-border t-surface-alt px-1.5 py-0.5 text-[10px] t-text"
-                >
+      {panes.map((mod, idx) => (
+        <Panel
+          key={`${mod}-${idx}`}
+          title={getModuleMeta(mod).title}
+          subtitle={getModuleMeta(mod).subtitle}
+          actions={
+            <div className="flex items-center gap-1">
+              <select
+                value={mod}
+                aria-label={`Select module for pane ${idx + 1}`}
+                onChange={(e) => {
+                  const nextMod = e.target.value as SynthModuleId;
+                  setPanes((prev) => prev.map((m, i) => (i === idx ? nextMod : m)));
+                }}
+                className="h-[22px] max-w-[200px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+              >
+                <optgroup label="Core Quant Modules">
                   {ALL_MODULES.map((m) => (
                     <option key={m} value={m}>{MODULE_META[m].title}</option>
                   ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={idx === 0}
-                  onClick={() => movePane(idx, -1)}
-                  aria-label="Move pane up"
-                  className="p-1 rounded-sm border t-border t-surface-alt t-text-muted hover:t-text disabled:opacity-35 cursor-pointer"
-                >
-                  <ArrowUp className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  disabled={idx === panes.length - 1}
-                  onClick={() => movePane(idx, 1)}
-                  aria-label="Move pane down"
-                  className="p-1 rounded-sm border t-border t-surface-alt t-text-muted hover:t-text disabled:opacity-35 cursor-pointer"
-                >
-                  <ArrowDown className="h-3 w-3" />
-                </button>
-                <button
-                  type="button"
-                  disabled={panes.length <= 2}
-                  onClick={() => removePane(idx)}
-                  aria-label="Remove pane"
-                  className="p-1 rounded-sm border t-border t-surface-alt t-text-muted hover:text-[var(--accent-rose)] disabled:opacity-35 cursor-pointer"
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
-              </div>
-            }
-          >
-            <SyncedChart
-              option={buildOption(mod, idx === panes.length - 1)}
-              height={idx === 0 ? 225 : 185}
-              syncGroup="master-sync"
-              testId={`synth-pane-${idx}`}
-            />
-          </Panel>
-        ))}
-
-        {quantContext && (
-          <EarningsCalibrationStrip
-            calibration={quantContext.earningsCalibration}
-            symbol={history.meta.symbol}
+                </optgroup>
+                {savedScripts.length > 0 && (
+                  <optgroup label="Saved Scripts">
+                    {savedScripts.map((sc) => (
+                      <option key={sc.id} value={`script:${sc.id}`}>
+                        Custom Script: {sc.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              <button
+                type="button"
+                disabled={idx === 0}
+                onClick={() => movePane(idx, -1)}
+                aria-label="Move pane up"
+                className="inline-flex items-center justify-center h-[22px] w-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-35 cursor-pointer"
+              >
+                <ArrowUp className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                disabled={idx === panes.length - 1}
+                onClick={() => movePane(idx, 1)}
+                aria-label="Move pane down"
+                className="inline-flex items-center justify-center h-[22px] w-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-35 cursor-pointer"
+              >
+                <ArrowDown className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                disabled={panes.length <= 2}
+                onClick={() => removePane(idx)}
+                aria-label="Remove pane"
+                className="inline-flex items-center justify-center h-[22px] w-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:text-[var(--neg)] hover:border-[var(--neg)]/50 disabled:opacity-35 cursor-pointer"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
+          }
+        >
+          <SyncedChart
+            option={buildOption(mod, idx === panes.length - 1)}
+            height={idx === 0 ? 225 : 185}
+            syncGroup="master-sync"
+            testId={`synth-pane-${idx}`}
           />
-        )}
-
-        <Panel title="Synthesis Specification">
-          <EquationDrawer equations={equations} />
         </Panel>
+      ))}
+
+      {quantContext && (
+        <EarningsCalibrationStrip
+          calibration={quantContext.earningsCalibration}
+          symbol={history.meta.symbol}
+        />
+      )}
+
+      <div className="bg-[var(--bg-panel)]">
+        <EquationDrawer equations={equations} />
       </div>
     </div>
   );

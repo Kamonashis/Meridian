@@ -13,7 +13,15 @@ import { EquationDrawer } from '../terminal/EquationDrawer';
 import { DataBadge } from '../terminal/DataBadge';
 import { EarningsCalibrationStrip } from '../terminal/EarningsCalibrationStrip';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
-import { baseAxisStyle, baseTooltipStyle, fmtCompact, fmtNum, fmtPct, fmtPrice, getChartPalette } from '../../lib/format';
+import { TerminalSkeleton } from '../ui/TerminalSkeleton';
+import { fmtCompact, fmtNum, fmtPct, fmtPrice } from '../../lib/format';
+import {
+  TERMINAL_MONO_STACK,
+  TERMINAL_TOKENS,
+  buildTerminalTooltip,
+  getRightYAxisDefaults,
+  getTerminalXAxisDefaults,
+} from '../../lib/charts/terminal-theme';
 
 interface OptWorkspaceProps {
   options: OptionsResponse | null;
@@ -39,9 +47,10 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
   const [showPutsSmile, setShowPutsSmile] = useState(true);
   const quantContext = useQuantStore((s) => s.quantContext);
 
-  const p = getChartPalette(theme);
-  const axis = baseAxisStyle(theme);
-  const tooltip = baseTooltipStyle(theme);
+  const t = TERMINAL_TOKENS[theme];
+  const xDefaults = useMemo(() => getTerminalXAxisDefaults(theme), [theme]);
+  const yRight = useMemo(() => getRightYAxisDefaults(theme, 'right'), [theme]);
+  const yLeft = useMemo(() => getRightYAxisDefaults(theme, 'left'), [theme]);
 
   const rv21 = useMemo(() => {
     const closes = history.bars.map((b) => b.splitAdjClose);
@@ -93,7 +102,7 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
     if (!analysis) return [];
     return [analysis.exp, ...selectedExtraExps.filter((e) => e !== analysis.exp && availableChainExps.includes(e))];
   }, [analysis, selectedExtraExps, availableChainExps]);
-  const expColors = [p.amber, p.cyan, p.rose];
+  const expColors = [t.accentPrimary, t.series[3], t.neg];
 
   // Smile across up to 3 expirations
   const smileOption = useMemo<EChartsCoreOption>(() => {
@@ -139,81 +148,93 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
 
     return {
       animation: false,
-      legend: { type: 'scroll', top: 0, left: 8, right: 8, textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' } },
+      legend: { type: 'scroll', top: 2, left: 10, right: 50, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
       tooltip: {
-        ...tooltip,
         trigger: 'axis',
-        valueFormatter: (v: unknown) => (typeof v === 'number' ? fmtPct(v, 2) : '—'),
+        confine: true,
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        padding: 0,
+        extraCssText: 'box-shadow:none;',
+        formatter: buildTerminalTooltip(theme, (v) => (typeof v === 'number' ? fmtPct(v, 2) : '—')),
       },
-      grid: { left: 50, right: 16, top: 34, bottom: 26 },
+      grid: { left: 12, right: 50, top: 28, bottom: 24 },
       xAxis: {
         type: 'category',
         data: strikeList.map((k) => `${((k / analysis.spot) * 100).toFixed(0)}% ($${fmtNum(k, 0)})`),
-        ...axis,
+        ...xDefaults,
       },
       yAxis: {
         type: 'value',
         scale: true,
-        ...axis,
-        axisLabel: { ...axis.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` },
+        ...yRight,
+        axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` },
       },
       series,
     };
-  }, [activeExps, options, analysis, showCallsSmile, showPutsSmile, p, axis, tooltip]);
+  }, [activeExps, options, analysis, showCallsSmile, showPutsSmile, t, xDefaults, yRight, theme]);
 
   const termOption = useMemo<EChartsCoreOption>(() => {
     if (!analysis) return {};
     return {
       animation: false,
       tooltip: {
-        ...tooltip,
         trigger: 'axis',
-        valueFormatter: (v: unknown) => (typeof v === 'number' ? fmtPct(v, 2) : '—'),
+        confine: true,
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        padding: 0,
+        extraCssText: 'box-shadow:none;',
+        formatter: buildTerminalTooltip(theme, (v) => (typeof v === 'number' ? fmtPct(v, 2) : '—')),
       },
-      grid: { left: 48, right: 20, top: 24, bottom: 26 },
-      xAxis: { type: 'category', data: analysis.term.map((t) => `${t.days}d`), ...axis },
+      grid: { left: 12, right: 50, top: 20, bottom: 24 },
+      xAxis: { type: 'category', data: analysis.term.map((pt) => `${pt.days}d`), ...xDefaults },
       yAxis: {
         type: 'value',
         scale: true,
-        ...axis,
-        axisLabel: { ...axis.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` },
+        ...yRight,
+        axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` },
       },
       series: [
         {
           name: 'ATM IV',
           type: 'line',
-          data: analysis.term.map((t) => t.atmIV),
-          symbolSize: 6,
-          lineStyle: { color: p.cyan, width: 1.8 },
-          itemStyle: { color: p.cyan },
+          data: analysis.term.map((pt) => pt.atmIV),
+          symbolSize: 5,
+          lineStyle: { color: t.series[3], width: 1.65 },
+          itemStyle: { color: t.series[3] },
           markLine: {
             silent: true,
             symbol: 'none',
-            label: { position: 'insideEndTop', color: p.amber, fontSize: 9, formatter: () => `RV21 ${fmtPct(rv21, 1)}` },
-            lineStyle: { color: p.amber, type: 'dashed', width: 1.2 },
+            label: { position: 'insideEndTop', color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK, formatter: () => `RV21 ${fmtPct(rv21, 1)}` },
+            lineStyle: { color: t.accentPrimary, type: 'dashed', width: 1.2 },
             data: [{ yAxis: rv21 }],
           },
         },
       ],
     };
-  }, [analysis, rv21, p, axis, tooltip]);
+  }, [analysis, rv21, t, xDefaults, yRight, theme]);
 
   const gexOption = useMemo<EChartsCoreOption>(() => {
     if (!analysis) return {};
     const filtered = analysis.gex.rows.filter((r) => r.strike >= analysis.spot * 0.72 && r.strike <= analysis.spot * 1.28);
     return {
       animation: false,
-      legend: { type: 'scroll', top: 0, left: 8, right: 8, textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' } },
+      legend: { type: 'scroll', top: 2, left: 10, right: 54, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
       tooltip: {
-        ...tooltip,
         trigger: 'axis',
-        valueFormatter: (v: unknown) => (typeof v === 'number' ? `$${fmtNum(v, 2)}M` : '—'),
+        confine: true,
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        padding: 0,
+        extraCssText: 'box-shadow:none;',
+        formatter: buildTerminalTooltip(theme, (v) => (typeof v === 'number' ? `$${fmtNum(v, 2)}M` : '—')),
       },
-      grid: { left: 56, right: 54, top: 44, bottom: 26 },
-      xAxis: { type: 'category', data: filtered.map((r) => fmtNum(r.strike, 1)), ...axis },
+      grid: { left: 50, right: 54, top: 44, bottom: 24 },
+      xAxis: { type: 'category', data: filtered.map((r) => fmtNum(r.strike, 1)), ...xDefaults },
       yAxis: [
-        { type: 'value', name: 'GEX $M', nameTextStyle: { color: p.axis, fontSize: 9 }, ...axis, splitNumber: 3 },
-        { type: 'value', name: 'Cum $M', nameTextStyle: { color: p.amber, fontSize: 9 }, ...axis, splitLine: { show: false }, splitNumber: 3 },
+        { type: 'value', name: 'GEX $M', nameGap: 8, nameTextStyle: { color: t.textMuted, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft, splitNumber: 3 },
+        { type: 'value', name: 'Cum $M', nameGap: 8, nameTextStyle: { color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitLine: { show: false }, splitNumber: 3 },
       ],
       series: [
         {
@@ -222,7 +243,7 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
           yAxisIndex: 0,
           data: filtered.map((r) => ({
             value: Number(r.netGEX.toFixed(3)),
-            itemStyle: { color: r.netGEX >= 0 ? p.emerald : p.rose },
+            itemStyle: { color: r.netGEX >= 0 ? t.pos : t.neg },
           })),
         },
         {
@@ -231,67 +252,71 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
           yAxisIndex: 1,
           data: filtered.map((r) => Number(r.cumNetGEX.toFixed(3))),
           showSymbol: false,
-          lineStyle: { color: p.amber, width: 1.4 },
+          lineStyle: { color: t.accentPrimary, width: 1.4 },
         },
       ],
     };
-  }, [analysis, p, axis, tooltip]);
+  }, [analysis, t, xDefaults, yLeft, yRight, theme]);
 
   const rndOption = useMemo<EChartsCoreOption>(() => {
     if (!analysis) return {};
     return {
       animation: false,
-      legend: { top: 2, left: 8, textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' } },
-      tooltip: { ...tooltip, trigger: 'axis' },
-      grid: { left: 56, right: 16, top: 34, bottom: 26 },
-      xAxis: { type: 'category', data: analysis.rnd.strikes.map((k) => fmtNum(k, 1)), ...axis },
-      yAxis: { type: 'value', ...axis, splitNumber: 3 },
+      legend: { top: 2, left: 10, right: 52, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
+      tooltip: {
+        trigger: 'axis',
+        confine: true,
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        padding: 0,
+        extraCssText: 'box-shadow:none;',
+        formatter: buildTerminalTooltip(theme, (v) => (typeof v === 'number' ? v.toFixed(5) : '—')),
+      },
+      grid: { left: 12, right: 52, top: 28, bottom: 24 },
+      xAxis: { type: 'category', data: analysis.rnd.strikes.map((k) => fmtNum(k, 1)), ...xDefaults },
+      yAxis: { type: 'value', ...yRight, splitNumber: 3 },
       series: [
         {
           name: 'Risk-Neutral PDF',
           type: 'line',
           data: analysis.rnd.density.map((d) => Number(d.toFixed(5))),
           showSymbol: false,
-          lineStyle: { color: p.cyan, width: 1.8 },
-          areaStyle: { color: theme === 'dark' ? 'rgba(6, 182, 212, 0.2)' : 'rgba(14, 116, 144, 0.16)' },
+          lineStyle: { color: t.series[3], width: 1.65 },
+          areaStyle: { color: theme === 'dark' ? 'rgba(34, 184, 207, 0.16)' : 'rgba(14, 116, 144, 0.14)' },
         },
         {
           name: 'Lognormal Benchmark',
           type: 'line',
           data: analysis.rnd.lognormalBenchmark.map((d) => Number(d.toFixed(5))),
           showSymbol: false,
-          lineStyle: { color: p.amber, width: 1.3, type: 'dashed' },
+          lineStyle: { color: t.accentPrimary, width: 1.3, type: 'dashed' },
         },
       ],
     };
-  }, [analysis, p, axis, tooltip, theme]);
+  }, [analysis, t, xDefaults, yRight, theme]);
 
   if (optionsLoading) {
-    return (
-      <div className="p-6 text-center font-mono text-xs t-text-muted">
-        Loading options surface for {history.meta.symbol}...
-      </div>
-    );
+    return <TerminalSkeleton label={`Loading options surface for ${history.meta.symbol}`} />;
   }
 
   if (!options || !options.hasOptions || !analysis) {
     return (
-      <div className="p-4">
+      <div className="flex flex-col bg-[var(--bg-seam)] border-t border-[var(--bg-seam)]">
         <Panel title={`Options Chain — ${history.meta.symbol}`} subtitle="Derivatives Surface Unavailable">
           <div className="p-8 flex flex-col items-center justify-center gap-3 text-center">
-            <div className="text-sm font-medium t-text">
-              No active listed options chain returned for <span className="num font-bold text-[var(--accent-amber)]">{history.meta.symbol}</span>.
+            <div className="text-xs font-mono font-medium text-[var(--text-primary)]">
+              No active listed options chain returned for <span className="num font-semibold text-[var(--accent-primary)]">{history.meta.symbol}</span>.
             </div>
-            <p className="max-w-md text-xs t-text-muted">
+            <p className="max-w-md text-[11px] text-[var(--text-muted)]">
               Select a liquid optionable equity or ETF to inspect Volatility Smile, 25-Delta Skew, Dealer Gamma Exposure (GEX), and Breeden-Litzenberger Risk-Neutral Density.
             </p>
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+            <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
               {OPTIONABLE_PICKS.map((sym) => (
                 <button
                   key={sym}
                   type="button"
                   onClick={() => onJumpSymbol(sym)}
-                  className="num rounded border border-[var(--accent-amber)] bg-[var(--accent-amber-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-amber)] transition-colors hover:bg-[var(--accent-amber)] hover:text-slate-950 cursor-pointer"
+                  className="num h-[26px] rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] px-3 font-mono text-[10px] font-semibold text-[var(--accent-primary)] transition-colors hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer"
                 >
                   Jump to {sym}
                 </button>
@@ -343,23 +368,23 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
         ]}
       />
 
-      <div className="p-2 flex flex-col gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 border t-border t-surface">
+      <div className="flex flex-col gap-px bg-[var(--bg-seam)] border-t border-[var(--bg-seam)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[var(--bg-elevated)]">
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1.5 text-[11px] t-text-secondary">
-              <span>Primary Expiry:</span>
+            <label className="flex items-center gap-1.5 font-mono text-[10px] text-[var(--text-secondary)]">
+              <span className="uppercase tracking-[0.05em] text-[var(--text-muted)]">Primary Expiry</span>
               <select
                 value={options.selectedExpiration}
                 onChange={(e) => onExpirationChange(e.target.value)}
                 aria-label="Primary option expiration date"
-                className="num rounded-sm border t-border t-surface-alt px-2 py-1 text-[11px] t-text"
+                className="num h-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 font-mono text-[10px] text-[var(--text-primary)]"
               >
                 {options.expirationDates.map((d) => (
                   <option key={d} value={d}>{d}</option>
                 ))}
               </select>
             </label>
-            <span className="text-[10px] t-text-muted">Compare up to 2 extra expiries:</span>
+            <span className="font-mono text-[10px] uppercase tracking-[0.04em] text-[var(--text-muted)]">Compare</span>
             {availableChainExps.filter((e) => e !== options.selectedExpiration).slice(0, 4).map((e) => (
               <ToggleChip key={e} active={selectedExtraExps.includes(e)} onClick={() => toggleExtraExp(e)}>
                 {e}
@@ -369,10 +394,12 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
           <DataBadge status={options.provenance} detail={`r=${fmtPct(options.riskFreeRate, 2)}`} />
         </div>
 
-        <div className="grid grid-cols-1 xl:grid-cols-[1.5fr_1fr] gap-2">
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
           <Panel
             title="Volatility Smile & Moneyness"
             subtitle="Call (solid) vs. Put (dashed) IV across strikes"
+            className="xl:col-span-7"
+            noPad
             actions={
               <>
                 <ToggleChip active={showCallsSmile} onClick={() => setShowCallsSmile((v) => !v)}>Calls</ToggleChip>
@@ -380,31 +407,38 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
               </>
             }
           >
-            <SyncedChart option={smileOption} height={240} testId="opt-smile-chart" />
+            <SyncedChart option={smileOption} height={245} testId="opt-smile-chart" />
           </Panel>
-          <Panel title="ATM IV Term Structure" subtitle="Dashed amber line = 21d Realized Volatility">
-            <SyncedChart option={termOption} height={240} testId="opt-term-chart" />
+          <Panel
+            title="ATM IV Term Structure"
+            subtitle="Dashed amber line = 21d Realized Volatility"
+            className="xl:col-span-5"
+            noPad
+          >
+            <SyncedChart option={termOption} height={245} testId="opt-term-chart" />
           </Panel>
         </div>
 
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
           <Panel
             title="Dealer Gamma Exposure (GEX) by Strike"
             subtitle={`Call Wall: ${analysis.gex.callWall ?? '—'} · Put Wall: ${analysis.gex.putWall ?? '—'} · Flip: ${analysis.gex.zeroGammaFlip ? fmtNum(analysis.gex.zeroGammaFlip, 1) : '—'}`}
+            className="xl:col-span-6"
+            noPad
           >
             <SyncedChart option={gexOption} height={250} testId="opt-gex-chart" />
           </Panel>
           <Panel
             title="Breeden-Litzenberger Risk-Neutral Density"
             subtitle={`1σ: [${fmtNum(analysis.rnd.band1Sigma[0], 1)}, ${fmtNum(analysis.rnd.band1Sigma[1], 1)}] · 2σ: [${fmtNum(analysis.rnd.band2Sigma[0], 1)}, ${fmtNum(analysis.rnd.band2Sigma[1], 1)}]`}
+            className="xl:col-span-6"
+            noPad
           >
             <SyncedChart option={rndOption} height={250} testId="opt-rnd-chart" />
           </Panel>
         </div>
 
-        <Panel title="Derivatives & Pricing Equations">
-          <EquationDrawer equations={equations} />
-        </Panel>
+        <EquationDrawer equations={equations} />
 
         {quantContext && (
           <EarningsCalibrationStrip

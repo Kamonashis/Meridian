@@ -133,3 +133,64 @@ test('JSON snapshot validator rejects bad versions and keeps only valid entries'
   assert.equal(mixed.snapshot?.workspace, 'VOL');
   assert.equal(mixed.snapshot?.portfolioPositions?.length, 1);
 });
+
+test('URL snapshot & CSV export support HEDGE and PAIRS workspaces', async () => {
+  const { buildWorkspaceCsv } = await import('./csv-export');
+  const store = createQuantStore();
+  store.getState().setSymbol('NVDA');
+  store.getState().setPairsLeg2('AMD');
+  store.getState().setPairsBasis('level');
+  store.getState().setPairsEngine('rolling_ols');
+  store.getState().setWorkspace('PAIRS');
+
+  const encoded = encodeSnapshotUrl(store.getState(), 'http://localhost:3000/');
+  assert.ok(encoded.url.includes('ws=PAIRS'));
+  const decoded = decodeSnapshotFromSearch(encoded.queryString);
+  assert.equal(decoded.workspace, 'PAIRS');
+  assert.equal(decoded.pairsLeg2, 'AMD');
+  assert.equal(decoded.pairsBasis, 'level');
+  assert.equal(decoded.pairsEngine, 'rolling_ols');
+
+  const pairsCsv = buildWorkspaceCsv('PAIRS', store.getState(), true);
+  assert.ok(pairsCsv.filename.includes('_pairs_'));
+  assert.ok(pairsCsv.csv.includes('kalman_beta'));
+
+  const hedgeCsv = buildWorkspaceCsv('HEDGE', store.getState(), true);
+  assert.ok(hedgeCsv.filename.includes('_hedge_'));
+  assert.ok(hedgeCsv.csv.includes('cum_gamma'));
+});
+
+test('URL snapshot & CSV export support ALLOC and CREDIT workspaces', async () => {
+  const { buildWorkspaceCsv } = await import('./csv-export');
+  const store = createQuantStore();
+  store.getState().setAllocBasket(['SPY', 'QQQ', 'TLT', 'GLD']);
+  store.getState().updateAllocConfig({ linkage: 'ward', shrinkageTarget: 'scaled_identity', maxWeightCap: 0.35 });
+  store.getState().setWorkspace('ALLOC');
+
+  const encAlloc = encodeSnapshotUrl(store.getState(), 'http://localhost:3000/');
+  assert.ok(encAlloc.url.includes('ws=ALLOC'));
+  assert.ok(encAlloc.length <= MAX_SNAPSHOT_URL_LENGTH);
+  const decAlloc = decodeSnapshotFromSearch(encAlloc.queryString);
+  assert.equal(decAlloc.workspace, 'ALLOC');
+  assert.deepEqual(decAlloc.allocBasket, ['SPY', 'QQQ', 'TLT', 'GLD']);
+  assert.equal(decAlloc.allocConfig?.linkage, 'ward');
+  assert.equal(decAlloc.allocConfig?.shrinkageTarget, 'scaled_identity');
+  assert.equal(decAlloc.allocConfig?.maxWeightCap, 0.35);
+
+  const allocCsv = buildWorkspaceCsv('ALLOC', store.getState(), true);
+  assert.ok(allocCsv.filename.includes('_alloc_'));
+  assert.ok(allocCsv.csv.includes('effective_bets'));
+
+  store.getState().updateCreditConfig({ horizonYears: 5 });
+  store.getState().setWorkspace('CREDIT');
+  const encCredit = encodeSnapshotUrl(store.getState(), 'http://localhost:3000/');
+  assert.ok(encCredit.url.includes('ws=CREDIT'));
+  const decCredit = decodeSnapshotFromSearch(encCredit.queryString);
+  assert.equal(decCredit.workspace, 'CREDIT');
+  assert.equal(decCredit.creditConfig?.horizonYears, 5);
+
+  const creditCsv = buildWorkspaceCsv('CREDIT', store.getState(), true);
+  assert.ok(creditCsv.filename.includes('_credit_'));
+  assert.ok(creditCsv.csv.includes('merton_dd'));
+});
+

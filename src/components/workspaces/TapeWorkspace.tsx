@@ -20,10 +20,20 @@ import {
   computeVolumeByPrice,
 } from '../../lib/quant/decomposition';
 import { computeLogReturns, computeMoments } from '../../lib/quant/stats';
+import { classifyVolatilityRegimes, fitGarch11 } from '../../lib/quant/volatility';
 import { SyncedChart } from '../charts/SyncedChart';
 import { KpiStrip, Panel, ToggleChip } from '../terminal/Panel';
 import { EquationDrawer } from '../terminal/EquationDrawer';
-import { baseAxisStyle, baseTooltipStyle, fmtBps, fmtCompact, fmtNum, fmtPct, fmtPrice, getChartPalette } from '../../lib/format';
+import { SegmentedControl } from '../ui/SegmentedControl';
+import { fmtBps, fmtCompact, fmtNum, fmtPct, fmtPrice, getChartPalette } from '../../lib/format';
+import {
+  TERMINAL_MONO_STACK,
+  TERMINAL_TOKENS,
+  buildTerminalTooltip,
+  getMinimalDataZoom,
+  getRightYAxisDefaults,
+  getTerminalXAxisDefaults,
+} from '../../lib/charts/terminal-theme';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
 
 interface TapeWorkspaceProps {
@@ -51,6 +61,7 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
   const [showTWAP, setShowTWAP] = useState(false);
   const [showVBP, setShowVBP] = useState(true);
   const [showEvents, setShowEvents] = useState(true);
+  const [showGarchRegimes, setShowGarchRegimes] = useState(true);
   const [showDollarVol, setShowDollarVol] = useState(false);
 
   const [addedToStress, setAddedToStress] = useState(false);
@@ -59,10 +70,13 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
   const regimeFilter = useQuantStore((s) => s.regimeFilter);
   const showOptionsLevelsOnTape = useQuantStore((s) => s.showOptionsLevelsOnTape);
   const addActiveTickerToBook = useQuantStore((s) => s.addActiveTickerToBook);
+  const openLogTradeModal = useQuantStore((s) => s.openLogTradeModal);
 
   const p = getChartPalette(theme);
-  const axis = baseAxisStyle(theme);
-  const tooltip = baseTooltipStyle(theme);
+  const t = TERMINAL_TOKENS[theme];
+  const xDefaults = useMemo(() => getTerminalXAxisDefaults(theme), [theme]);
+  const yRight = useMemo(() => getRightYAxisDefaults(theme, 'right'), [theme]);
+  const yLeft = useMemo(() => getRightYAxisDefaults(theme, 'left'), [theme]);
   const bars = history.bars;
   const currency = history.meta.currency || 'USD';
 
@@ -175,6 +189,7 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
       dates,
       closes,
       ohlc,
+      rets,
       vwap,
       twap,
       sma20,
@@ -197,23 +212,85 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
     };
   }, [bars, priceMode, history.meta.interval, history.dividends, history.splits, fundamentals, showEvents, currency, p.cyan, p.amber, p.emerald, p.rose]);
 
+  const garchRegimeData = useMemo(() => {
+    const n = derived.dates.length;
+    if (n < 21) {
+      return {
+        alignedVol: new Array<number | null>(n).fill(null),
+        regimes: new Array<0 | 1 | 2 | null>(n).fill(null),
+        thresholds: [0.2, 0.32] as [number, number],
+        counts: [0, 0, 0] as [number, number, number],
+        validTotal: 0,
+        latestState: null as 0 | 1 | 2 | null,
+        latestVol: null as number | null,
+      };
+    }
+    const useCtx = quantContext && quantContext.garchVol.length + 1 === n;
+    const rawGarch = useCtx ? quantContext.garchVol : fitGarch11(derived.rets).series;
+    const alignedVol: (number | null)[] = [null, ...rawGarch];
+    const classified = classifyVolatilityRegimes(alignedVol);
+    const validTotal = classified.counts[0] + classified.counts[1] + classified.counts[2];
+    let latestState: 0 | 1 | 2 | null = null;
+    let latestVol: number | null = null;
+    for (let i = n - 1; i >= 0; i--) {
+      if (latestState === null && classified.regimes[i] !== null) latestState = classified.regimes[i];
+      if (latestVol === null && alignedVol[i] !== null && Number.isFinite(alignedVol[i]!)) latestVol = alignedVol[i];
+      if (latestState !== null && latestVol !== null) break;
+    }
+    return {
+      alignedVol,
+      regimes: classified.regimes,
+      thresholds: classified.thresholds,
+      counts: classified.counts,
+      validTotal,
+      latestState,
+      latestVol,
+    };
+  }, [derived.dates.length, derived.rets, quantContext]);
+
   const mainOption = useMemo<EChartsCoreOption>(() => {
     const series: Record<string, unknown>[] = [];
-    // Regime markArea highlighting when a specific volatility regime filter is active
+    // GARCH(1,1) volatility regime background shading (3-state EM GMM on conditional log-vol)
     const regimeAreas: [{ xAxis: string; itemStyle: { color: string } }, { xAxis: string }][] = [];
-    if (regimeFilter !== 'ALL' && quantContext && quantContext.barRegimes.length === derived.dates.length) {
-      const tint = regimeFilter === 0
-        ? (theme === 'dark' ? 'rgba(16, 185, 129, 0.14)' : 'rgba(4, 120, 87, 0.10)')
-        : regimeFilter === 1
-          ? (theme === 'dark' ? 'rgba(6, 182, 212, 0.14)' : 'rgba(14, 116, 144, 0.10)')
-          : (theme === 'dark' ? 'rgba(244, 63, 94, 0.17)' : 'rgba(190, 18, 60, 0.12)');
-      let startIdx = -1;
+    const activeRegimes = showGarchRegimes && garchRegimeData.validTotal > 0
+      ? garchRegimeData.regimes
+      : (quantContext && quantContext.barRegimes.length === derived.dates.length ? quantContext.barRegimes : null);
+    if (activeRegimes && (showGarchRegimes || regimeFilter !== 'ALL')) {
+      const getTint = (state: 0 | 1 | 2): string | null => {
+        if (regimeFilter !== 'ALL' && state !== regimeFilter) return null;
+        const emphasized = regimeFilter !== 'ALL';
+        if (state === 0) {
+          return theme === 'dark'
+            ? (emphasized ? 'rgba(18, 184, 134, 0.14)' : 'rgba(18, 184, 134, 0.085)')
+            : (emphasized ? 'rgba(11, 122, 75, 0.11)' : 'rgba(11, 122, 75, 0.07)');
+        }
+        if (state === 1) {
+          return theme === 'dark'
+            ? (emphasized ? 'rgba(34, 184, 207, 0.11)' : 'rgba(34, 184, 207, 0.055)')
+            : (emphasized ? 'rgba(14, 116, 144, 0.09)' : 'rgba(14, 116, 144, 0.045)');
+        }
+        return theme === 'dark'
+          ? (emphasized ? 'rgba(240, 68, 82, 0.18)' : 'rgba(240, 68, 82, 0.13)')
+          : (emphasized ? 'rgba(201, 42, 62, 0.14)' : 'rgba(201, 42, 62, 0.105)');
+      };
+
+      let runStart = -1;
+      let runState: 0 | 1 | 2 | null = null;
       for (let i = 0; i <= derived.dates.length; i++) {
-        const match = i < derived.dates.length && quantContext.barRegimes[i] === regimeFilter;
-        if (match && startIdx === -1) startIdx = i;
-        else if (!match && startIdx !== -1) {
-          regimeAreas.push([{ xAxis: derived.dates[startIdx], itemStyle: { color: tint } }, { xAxis: derived.dates[i - 1] }]);
-          startIdx = -1;
+        const st = i < derived.dates.length ? activeRegimes[i] : null;
+        if (st !== runState) {
+          if (runState !== null && runStart !== -1) {
+            const color = getTint(runState);
+            if (color) {
+              const endIdx = Math.min(derived.dates.length - 1, i);
+              regimeAreas.push([
+                { xAxis: derived.dates[runStart], itemStyle: { color } },
+                { xAxis: derived.dates[endIdx] },
+              ]);
+            }
+          }
+          runStart = st !== null ? i : -1;
+          runState = st;
         }
       }
     }
@@ -248,7 +325,7 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
       }
     }
 
-    const markAreaCfg = regimeAreas.length > 0 ? { silent: true, data: regimeAreas } : undefined;
+    const markAreaCfg = regimeAreas.length > 0 ? { silent: true, z: 0, data: regimeAreas } : undefined;
     const markLineCfg = levelLines.length > 0 ? { silent: true, symbol: 'none', data: levelLines } : undefined;
 
     if (chartStyle === 'candle') {
@@ -299,6 +376,8 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
           };
         },
         data: derived.ohlc.map((o, i) => [i, o[0], o[1], o[2], o[3]]),
+        markArea: markAreaCfg,
+        markLine: markLineCfg,
       });
     } else {
       series.push({
@@ -352,57 +431,93 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
       animation: false,
       legend: {
         type: 'scroll',
-        top: 0,
-        left: 8,
-        right: 8,
-        textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' },
-        itemWidth: 12,
-        itemHeight: 6,
+        top: 2,
+        left: 10,
+        right: 60,
+        textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
+        itemWidth: 10,
+        itemHeight: 3,
       },
       tooltip: {
-        ...tooltip,
         trigger: 'axis',
-        axisPointer: { type: 'cross', ...tooltip.axisPointer },
+        confine: true,
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        padding: 0,
+        extraCssText: 'box-shadow:none;',
+        axisPointer: {
+          type: 'cross',
+          lineStyle: { color: t.crosshair, width: 1, type: 'dashed' },
+          crossStyle: { color: t.crosshair, width: 1, type: 'dashed' },
+          label: {
+            backgroundColor: t.bgActive,
+            borderColor: t.borderStrong,
+            borderWidth: 1,
+            color: t.textPrimary,
+            fontFamily: TERMINAL_MONO_STACK,
+            fontSize: 10,
+            padding: [3, 6],
+            borderRadius: 2,
+          },
+        },
+        formatter: buildTerminalTooltip(
+          theme,
+          (val, name) => {
+            if (Array.isArray(val) && val.length >= 4 && name === history.meta.symbol) {
+              return `O ${fmtNum(Number(val[1]), 2)} · C ${fmtNum(Number(val[2]), 2)} · L ${fmtNum(Number(val[3]), 2)} · H ${fmtNum(Number(val[4]), 2)}`;
+            }
+            if (typeof val === 'number') return priceMode === 'totalReturn' ? val.toFixed(2) : fmtNum(val, 2);
+            return '—';
+          },
+          (entries) => {
+            const rawDate = String(entries[0]?.axisValueLabel ?? entries[0]?.axisValue ?? '');
+            if (!showGarchRegimes || garchRegimeData.validTotal === 0) return rawDate;
+            const idx = derived.dates.indexOf(rawDate);
+            if (idx < 0) return rawDate;
+            const st = garchRegimeData.regimes[idx];
+            const gv = garchRegimeData.alignedVol[idx];
+            if (st === null || gv === null) return rawDate;
+            const label = st === 0 ? 'LOW VOL' : st === 1 ? 'NORMAL' : 'STRESS';
+            return `${rawDate} · GARCH ${label} ${fmtPct(gv, 1)}`;
+          },
+        ),
       },
-      grid: { left: 58, right: 14, top: 28, bottom: 48 },
+      grid: { left: 12, right: 60, top: 24, bottom: 44 },
       xAxis: {
         type: 'category',
         data: derived.dates,
         boundaryGap: true,
-        ...axis,
+        ...xDefaults,
       },
       yAxis: {
         type: 'value',
         scale: true,
-        position: 'left',
-        ...axis,
+        ...yRight,
         axisLabel: {
-          ...axis.axisLabel,
+          ...yRight.axisLabel,
           formatter: (v: number) => (priceMode === 'totalReturn' ? v.toFixed(1) : fmtNum(v, 2)),
         },
       },
       dataZoom: [
         { type: 'inside', start: 0, end: 100 },
-        {
-          type: 'slider',
-          height: 16,
-          bottom: 4,
-          borderColor: p.border,
-          fillerColor: theme === 'dark' ? 'rgba(245, 158, 11, 0.16)' : 'rgba(180, 83, 9, 0.14)',
-          textStyle: { color: p.axis, fontSize: 9 },
-        },
+        getMinimalDataZoom(theme, 0),
       ],
       series,
     };
-  }, [derived, chartStyle, showSMA, showEMA, showBB, showVWAP, showTWAP, history.meta.symbol, p, axis, tooltip, priceMode, theme, quantContext, regimeFilter, showOptionsLevelsOnTape]);
+  }, [derived, chartStyle, showSMA, showEMA, showBB, showVWAP, showTWAP, history.meta.symbol, p, t, xDefaults, yRight, priceMode, theme, quantContext, regimeFilter, showOptionsLevelsOnTape, showGarchRegimes, garchRegimeData]);
 
   const vbpOption = useMemo<EChartsCoreOption>(() => ({
     animation: false,
-    grid: { left: 4, right: 4, top: 28, bottom: 48 },
+    grid: { left: 4, right: 6, top: 24, bottom: 44 },
     tooltip: {
-      ...tooltip,
       trigger: 'axis',
+      confine: true,
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      padding: 0,
+      extraCssText: 'box-shadow:none;',
       axisPointer: { type: 'shadow' },
+      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtCompact(val) : '—')),
     },
     xAxis: { type: 'value', show: false },
     yAxis: {
@@ -418,28 +533,39 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
         type: 'bar',
         stack: 'vbp',
         data: derived.vbp.map((b) => Math.round(b.buyVolume)),
-        itemStyle: { color: theme === 'dark' ? 'rgba(16, 185, 129, 0.55)' : 'rgba(4, 120, 87, 0.55)' },
+        itemStyle: { color: theme === 'dark' ? 'rgba(18, 184, 134, 0.48)' : 'rgba(11, 122, 75, 0.48)' },
       },
       {
         name: 'Down Vol',
         type: 'bar',
         stack: 'vbp',
         data: derived.vbp.map((b) => Math.round(b.sellVolume)),
-        itemStyle: { color: theme === 'dark' ? 'rgba(244, 63, 94, 0.55)' : 'rgba(190, 18, 60, 0.55)' },
+        itemStyle: { color: theme === 'dark' ? 'rgba(240, 68, 82, 0.48)' : 'rgba(201, 42, 62, 0.48)' },
       },
     ],
-  }), [derived.vbp, tooltip, theme]);
+  }), [derived.vbp, theme]);
 
   const volumeOption = useMemo<EChartsCoreOption>(() => ({
     animation: false,
-    tooltip: { ...tooltip, trigger: 'axis', axisPointer: { type: 'shadow' } },
-    grid: { left: 58, right: 14, top: 10, bottom: 20 },
-    xAxis: { type: 'category', data: derived.dates, ...axis },
+    tooltip: {
+      trigger: 'axis',
+      confine: true,
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      padding: 0,
+      extraCssText: 'box-shadow:none;',
+      axisPointer: { type: 'shadow' },
+      formatter: buildTerminalTooltip(theme, (val) =>
+        typeof val === 'number' ? fmtCompact(val, showDollarVol ? '$' : '') : '—',
+      ),
+    },
+    grid: { left: 12, right: 60, top: 8, bottom: 20 },
+    xAxis: { type: 'category', data: derived.dates, ...xDefaults },
     yAxis: {
       type: 'value',
-      ...axis,
+      ...yRight,
       splitNumber: 2,
-      axisLabel: { ...axis.axisLabel, formatter: (v: number) => fmtCompact(v) },
+      axisLabel: { ...yRight.axisLabel, formatter: (v: number) => fmtCompact(v) },
     },
     dataZoom: [{ type: 'inside', start: 0, end: 100 }],
     series: [
@@ -448,51 +574,75 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
         type: 'bar',
         data: bars.map((b) => ({
           value: showDollarVol ? b.dollarVolume : b.volume,
-          itemStyle: { color: b.close >= b.open ? (theme === 'dark' ? 'rgba(16,185,129,0.7)' : 'rgba(4,120,87,0.7)') : (theme === 'dark' ? 'rgba(244,63,94,0.7)' : 'rgba(190,18,60,0.7)') },
+          itemStyle: {
+            color: b.close >= b.open
+              ? (theme === 'dark' ? 'rgba(18,184,134,0.65)' : 'rgba(11,122,75,0.6)')
+              : (theme === 'dark' ? 'rgba(240,68,82,0.65)' : 'rgba(201,42,62,0.6)'),
+          },
         })),
       },
     ],
-  }), [bars, derived.dates, showDollarVol, axis, tooltip, theme]);
+  }), [bars, derived.dates, showDollarVol, xDefaults, yRight, theme]);
 
   const microOption = useMemo<EChartsCoreOption>(() => ({
     animation: false,
     legend: {
       type: 'scroll',
-      top: 0,
-      left: 8,
-      right: 8,
-      textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' },
+      top: 2,
+      left: 10,
+      right: 54,
+      textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
+      itemWidth: 10,
+      itemHeight: 3,
     },
-    tooltip: { ...tooltip, trigger: 'axis' },
-    grid: { left: 58, right: 54, top: 44, bottom: 22 },
-    xAxis: { type: 'category', data: derived.dates, ...axis },
+    tooltip: {
+      trigger: 'axis',
+      confine: true,
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      padding: 0,
+      extraCssText: 'box-shadow:none;',
+      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtNum(val, 2) : '—')),
+    },
+    grid: { left: 48, right: 54, top: 44, bottom: 22 },
+    xAxis: { type: 'category', data: derived.dates, ...xDefaults },
     yAxis: [
-      { type: 'value', name: 'bps / VolZ', nameTextStyle: { color: p.axis, fontSize: 9 }, ...axis, splitNumber: 3 },
-      { type: 'value', name: 'Amihud', nameTextStyle: { color: p.cyan, fontSize: 9 }, ...axis, splitLine: { show: false }, splitNumber: 3 },
+      { type: 'value', name: 'bps / Z', nameGap: 8, nameTextStyle: { color: t.textMuted, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft, splitNumber: 3 },
+      { type: 'value', name: 'Amihud', nameGap: 8, nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitLine: { show: false }, splitNumber: 3 },
     ],
     dataZoom: [{ type: 'inside', start: 0, end: 100 }],
     series: [
-      { name: 'CS Spread (bps)', type: 'line', yAxisIndex: 0, data: derived.micro.corwinSchultzSpread, showSymbol: false, lineStyle: { color: p.amber, width: 1.3 } },
-      { name: 'Vol Z-Score', type: 'bar', yAxisIndex: 0, data: derived.micro.volumeZScore, itemStyle: { color: theme === 'dark' ? 'rgba(129,140,248,0.35)' : 'rgba(67,56,202,0.28)' } },
-      { name: 'Amihud (×1e9)', type: 'line', yAxisIndex: 1, data: derived.micro.amihudIlliquidity, showSymbol: false, lineStyle: { color: p.cyan, width: 1.25 } },
+      { name: 'CS Spread (bps)', type: 'line', yAxisIndex: 0, data: derived.micro.corwinSchultzSpread, showSymbol: false, lineStyle: { color: t.accentPrimary, width: 1.3 } },
+      { name: 'Vol Z-Score', type: 'bar', yAxisIndex: 0, data: derived.micro.volumeZScore, itemStyle: { color: theme === 'dark' ? 'rgba(167,139,250,0.32)' : 'rgba(109,40,217,0.22)' } },
+      { name: 'Amihud (×1e9)', type: 'line', yAxisIndex: 1, data: derived.micro.amihudIlliquidity, showSymbol: false, lineStyle: { color: t.series[3], width: 1.25 } },
     ],
-  }), [derived.dates, derived.micro, p, axis, tooltip, theme]);
+  }), [derived.dates, derived.micro, t, xDefaults, yLeft, yRight, theme]);
 
   const momentumOption = useMemo<EChartsCoreOption>(() => ({
     animation: false,
     legend: {
       type: 'scroll',
-      top: 0,
-      left: 8,
-      right: 8,
-      textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' },
+      top: 2,
+      left: 10,
+      right: 54,
+      textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
+      itemWidth: 10,
+      itemHeight: 3,
     },
-    tooltip: { ...tooltip, trigger: 'axis' },
-    grid: { left: 58, right: 50, top: 44, bottom: 22 },
-    xAxis: { type: 'category', data: derived.dates, ...axis },
+    tooltip: {
+      trigger: 'axis',
+      confine: true,
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      padding: 0,
+      extraCssText: 'box-shadow:none;',
+      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtNum(val, 2) : '—')),
+    },
+    grid: { left: 42, right: 54, top: 44, bottom: 22 },
+    xAxis: { type: 'category', data: derived.dates, ...xDefaults },
     yAxis: [
-      { type: 'value', min: 0, max: 100, name: 'RSI', nameTextStyle: { color: p.axis, fontSize: 9 }, ...axis, splitNumber: 3 },
-      { type: 'value', name: 'MACD', nameTextStyle: { color: p.cyan, fontSize: 9 }, ...axis, splitLine: { show: false }, splitNumber: 3 },
+      { type: 'value', min: 0, max: 100, name: 'RSI', nameGap: 8, nameTextStyle: { color: t.textMuted, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft, splitNumber: 3 },
+      { type: 'value', name: 'MACD', nameGap: 8, nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitLine: { show: false }, splitNumber: 3 },
     ],
     dataZoom: [{ type: 'inside', start: 0, end: 100 }],
     series: [
@@ -502,12 +652,12 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
         yAxisIndex: 0,
         data: derived.rsi,
         showSymbol: false,
-        lineStyle: { color: p.amber, width: 1.3 },
+        lineStyle: { color: t.accentPrimary, width: 1.3 },
         markLine: {
           silent: true,
           symbol: 'none',
-          label: { position: 'insideStartTop', fontSize: 9, color: p.axis },
-          lineStyle: { color: p.slate, type: 'dotted', width: 1 },
+          label: { position: 'insideStartTop', fontSize: 9, color: t.textMuted, fontFamily: TERMINAL_MONO_STACK },
+          lineStyle: { color: t.borderStrong, type: 'dotted', width: 1 },
           data: [{ yAxis: 30 }, { yAxis: 70 }],
         },
       },
@@ -517,13 +667,17 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
         yAxisIndex: 1,
         data: derived.macd.histogram.map((v) => ({
           value: v,
-          itemStyle: { color: (v ?? 0) >= 0 ? (theme === 'dark' ? 'rgba(16,185,129,0.55)' : 'rgba(4,120,87,0.55)') : (theme === 'dark' ? 'rgba(244,63,94,0.55)' : 'rgba(190,18,60,0.55)') },
+          itemStyle: {
+            color: (v ?? 0) >= 0
+              ? (theme === 'dark' ? 'rgba(18,184,134,0.52)' : 'rgba(11,122,75,0.48)')
+              : (theme === 'dark' ? 'rgba(240,68,82,0.52)' : 'rgba(201,42,62,0.48)'),
+          },
         })),
       },
-      { name: 'MACD', type: 'line', yAxisIndex: 1, data: derived.macd.macd, showSymbol: false, lineStyle: { color: p.cyan, width: 1.1 } },
-      { name: 'Signal', type: 'line', yAxisIndex: 1, data: derived.macd.signalLine, showSymbol: false, lineStyle: { color: p.rose, width: 1.0, type: 'dashed' } },
+      { name: 'MACD', type: 'line', yAxisIndex: 1, data: derived.macd.macd, showSymbol: false, lineStyle: { color: t.series[3], width: 1.1 } },
+      { name: 'Signal', type: 'line', yAxisIndex: 1, data: derived.macd.signalLine, showSymbol: false, lineStyle: { color: t.neg, width: 1.0, type: 'dashed' } },
     ],
-  }), [derived.dates, derived.rsi, derived.macd, p, axis, tooltip, theme]);
+  }), [derived.dates, derived.rsi, derived.macd, t, xDefaults, yLeft, yRight, theme]);
 
   const equations: EquationItem[] = [
     {
@@ -560,6 +714,14 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
       latex: '\\mu_{\\mathrm{ann}} = 252 \\cdot \\bar{r},\\quad \\sigma_{\\mathrm{ann}} = \\sqrt{252} \\cdot s_r',
       value: `${fmtPct(derived.mom.annualizedReturn, 1, true)} / ${fmtPct(derived.mom.annualizedVolatility, 1)}`,
     },
+    {
+      label: 'GARCH(1,1) Volatility Regimes',
+      latex: '\\sigma_t^2 = \\omega + \\alpha\\varepsilon_{t-1}^2 + \\beta\\sigma_{t-1}^2,\\quad \\ln\\sigma_t \\sim \\sum_{k=1}^{3} \\pi_k\\mathcal{N}(\\mu_k, s_k^2)',
+      value: garchRegimeData.validTotal > 0
+        ? `Low <${fmtPct(garchRegimeData.thresholds[0], 1)} · Stress >${fmtPct(garchRegimeData.thresholds[1], 1)}`
+        : '—',
+      note: '3-state EM GMM classification over conditional GARCH(1,1) annualized volatility.',
+    },
   ];
 
   const last = bars.at(-1);
@@ -578,44 +740,36 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
         ]}
       />
 
-      <div className="p-2 flex flex-col gap-2">
+      <div className="flex flex-col gap-px bg-[var(--bg-seam)] border-t border-[var(--bg-seam)]">
         <Panel
           title={`${history.meta.symbol} Price Tape`}
           subtitle={`${history.meta.longName} · ${history.meta.interval}`}
+          noPad
           actions={
             <>
-              <div className="flex items-center gap-0.5 border t-border rounded-sm p-0.5 t-surface-alt">
-                {(['candle', 'ohlc', 'line', 'area'] as ChartStyle[]).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setChartStyle(s)}
-                    className={`px-1.5 py-0.5 text-[10px] font-medium uppercase rounded-sm cursor-pointer ${
-                      chartStyle === s ? 'bg-[var(--accent-amber)] text-slate-950 font-semibold' : 't-text-muted hover:t-text'
-                    }`}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-0.5 border t-border rounded-sm p-0.5 t-surface-alt">
-                {([
-                  ['splitAdj', 'Adj'],
-                  ['nominal', 'Nom'],
-                  ['totalReturn', 'TRI'],
-                ] as [PriceMode, string][]).map(([m, label]) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => onPriceModeChange(m)}
-                    className={`px-1.5 py-0.5 text-[10px] font-medium rounded-sm cursor-pointer ${
-                      priceMode === m ? 'bg-[var(--accent-cyan)] text-slate-950 font-semibold' : 't-text-muted hover:t-text'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl<ChartStyle>
+                size="xs"
+                value={chartStyle}
+                onChange={setChartStyle}
+                ariaLabel="Chart style"
+                options={[
+                  { value: 'candle', label: 'CNDL' },
+                  { value: 'ohlc', label: 'OHLC' },
+                  { value: 'line', label: 'LINE' },
+                  { value: 'area', label: 'AREA' },
+                ]}
+              />
+              <SegmentedControl<PriceMode>
+                size="xs"
+                value={priceMode}
+                onChange={onPriceModeChange}
+                ariaLabel="Price adjustment mode"
+                options={[
+                  { value: 'splitAdj', label: 'Adj' },
+                  { value: 'nominal', label: 'Nom' },
+                  { value: 'totalReturn', label: 'TRI' },
+                ]}
+              />
               <ToggleChip active={showSMA} onClick={() => setShowSMA((v) => !v)} colorDot={p.cyan}>SMA</ToggleChip>
               <ToggleChip active={showEMA} onClick={() => setShowEMA((v) => !v)} colorDot={p.emerald}>EMA</ToggleChip>
               <ToggleChip active={showBB} onClick={() => setShowBB((v) => !v)} colorDot={p.slate}>BB</ToggleChip>
@@ -623,6 +777,7 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
               <ToggleChip active={showTWAP} onClick={() => setShowTWAP((v) => !v)} colorDot="#eab308">TWAP</ToggleChip>
               <ToggleChip active={showVBP} onClick={() => setShowVBP((v) => !v)}>VBP</ToggleChip>
               <ToggleChip active={showEvents} onClick={() => setShowEvents((v) => !v)}>Events</ToggleChip>
+              <ToggleChip active={showGarchRegimes} onClick={() => setShowGarchRegimes((v) => !v)} colorDot={t.neg}>GARCH</ToggleChip>
               <button
                 type="button"
                 onClick={() => {
@@ -633,20 +788,76 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
                     setTimeout(() => setAddedToStress(false), 2200);
                   }
                 }}
-                className="flex items-center gap-1 rounded-sm border border-[var(--accent-cyan)] bg-[var(--accent-cyan)]/10 px-2 py-0.5 text-[10px] font-mono font-semibold text-[var(--accent-cyan)] hover:bg-[var(--accent-cyan)] hover:text-slate-950 cursor-pointer whitespace-nowrap transition-colors"
+                className="flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--series-4)] bg-[var(--bg-control)] px-2 text-[10px] font-mono font-medium text-[var(--series-4)] hover:bg-[var(--series-4)] hover:text-[#08090B] cursor-pointer whitespace-nowrap transition-colors"
                 title="Add 100 shares of active ticker to STRESS portfolio book"
               >
-                <Briefcase className="h-3 w-3" />
+                <Briefcase className="h-3 w-3 shrink-0" />
                 {addedToStress ? 'Added +100' : 'Add to STRESS'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const spot = history.meta.regularMarketPrice || bars.at(-1)?.splitAdjClose || 0;
+                  openLogTradeModal({
+                    symbol: history.meta.symbol,
+                    direction: 'LONG',
+                    assetClass: 'EQUITY',
+                    quantity: 100,
+                    entryPrice: spot > 0 ? Number(spot.toFixed(2)) : undefined,
+                    sourceWorkspace: 'TAPE',
+                  });
+                }}
+                className="flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 text-[10px] font-mono font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer whitespace-nowrap transition-colors"
+                title="Log trade in BLOTTER with frozen TAPE entry snapshot"
+              >
+                Log → BLOTTER
               </button>
             </>
           }
         >
-          <div className={`grid gap-0 ${showVBP ? 'grid-cols-1 lg:grid-cols-[1fr_110px]' : 'grid-cols-1'}`}>
-            <SyncedChart option={mainOption} height={360} syncGroup="master-sync" testId="tape-main-chart" />
+          {showGarchRegimes && garchRegimeData.validTotal > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 min-h-[24px] py-0.5 font-mono text-[10px]">
+              <div className="flex flex-wrap items-center gap-3 text-[var(--text-secondary)]">
+                <span className="uppercase tracking-[0.06em] text-[var(--text-muted)]">GARCH(1,1) Regimes</span>
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="inline-block h-2 w-2 rounded-[1px] border border-[var(--pos)]/50" style={{ backgroundColor: theme === 'dark' ? 'rgba(18, 184, 134, 0.28)' : 'rgba(11, 122, 75, 0.22)' }} />
+                  <span>LOW &lt;{fmtPct(garchRegimeData.thresholds[0], 1)}</span>
+                  <span className="text-[var(--text-muted)] tabular-nums">({garchRegimeData.counts[0]})</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="inline-block h-2 w-2 rounded-[1px] border border-[var(--series-4)]/50" style={{ backgroundColor: theme === 'dark' ? 'rgba(34, 184, 207, 0.22)' : 'rgba(14, 116, 144, 0.18)' }} />
+                  <span>NORM {fmtPct(garchRegimeData.thresholds[0], 1)}–{fmtPct(garchRegimeData.thresholds[1], 1)}</span>
+                  <span className="text-[var(--text-muted)] tabular-nums">({garchRegimeData.counts[1]})</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                  <span className="inline-block h-2 w-2 rounded-[1px] border border-[var(--neg)]/50" style={{ backgroundColor: theme === 'dark' ? 'rgba(240, 68, 82, 0.30)' : 'rgba(201, 42, 62, 0.24)' }} />
+                  <span>STRESS &gt;{fmtPct(garchRegimeData.thresholds[1], 1)}</span>
+                  <span className="text-[var(--text-muted)] tabular-nums">({garchRegimeData.counts[2]})</span>
+                </span>
+              </div>
+              {garchRegimeData.latestState !== null && garchRegimeData.latestVol !== null && (
+                <div className="flex items-center gap-2 whitespace-nowrap tabular-nums">
+                  <span className="text-[var(--text-muted)] uppercase tracking-[0.05em]">Now</span>
+                  <span
+                    className={`font-semibold ${
+                      garchRegimeData.latestState === 0
+                        ? 'text-[var(--pos)]'
+                        : garchRegimeData.latestState === 2
+                          ? 'text-[var(--neg)]'
+                          : 'text-[var(--series-4)]'
+                    }`}
+                  >
+                    {garchRegimeData.latestState === 0 ? 'LOW VOL' : garchRegimeData.latestState === 1 ? 'NORMAL' : 'STRESS'} {fmtPct(garchRegimeData.latestVol, 1)}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+          <div className={`grid gap-0 ${showVBP ? 'grid-cols-1 lg:grid-cols-[1fr_104px]' : 'grid-cols-1'}`}>
+            <SyncedChart id="tape-price-chart" className="echarts-container" option={mainOption} height={370} syncGroup="master-sync" testId="tape-main-chart" />
             {showVBP && (
-              <div className="hidden lg:block border-l t-border">
-                <SyncedChart option={vbpOption} height={360} testId="tape-vbp-chart" />
+              <div className="hidden lg:block border-l border-[var(--border-subtle)]">
+                <SyncedChart option={vbpOption} height={370} testId="tape-vbp-chart" />
               </div>
             )}
           </div>
@@ -656,21 +867,32 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
         <Panel
           title={showDollarVol ? 'Dollar Turnover' : 'Share Volume'}
           subtitle="Colored by close vs. open direction"
+          noPad
           actions={
             <ToggleChip active={showDollarVol} onClick={() => setShowDollarVol((v) => !v)}>
               Dollar Turnover
             </ToggleChip>
           }
         >
-          <SyncedChart option={volumeOption} height={115} syncGroup="master-sync" testId="tape-volume-chart" />
+          <SyncedChart option={volumeOption} height={116} syncGroup="master-sync" testId="tape-volume-chart" />
         </Panel>
 
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-2">
-          <Panel title="Liquidity & Microstructure" subtitle="Corwin-Schultz spread (bps), Amihud illiquidity & volume Z-score">
-            <SyncedChart option={microOption} height={190} syncGroup="master-sync" testId="tape-micro-chart" />
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+          <Panel
+            title="Liquidity & Microstructure"
+            subtitle="Corwin-Schultz spread (bps), Amihud illiquidity & volume Z-score"
+            className="xl:col-span-6"
+            noPad
+          >
+            <SyncedChart option={microOption} height={195} syncGroup="master-sync" testId="tape-micro-chart" />
           </Panel>
-          <Panel title="Momentum Oscillators" subtitle="RSI(14) & MACD(12, 26, 9) histogram">
-            <SyncedChart option={momentumOption} height={190} syncGroup="master-sync" testId="tape-momentum-chart" />
+          <Panel
+            title="Momentum Oscillators"
+            subtitle="RSI(14) & MACD(12, 26, 9) histogram"
+            className="xl:col-span-6"
+            noPad
+          >
+            <SyncedChart option={momentumOption} height={195} syncGroup="master-sync" testId="tape-momentum-chart" />
           </Panel>
         </div>
       </div>

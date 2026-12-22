@@ -7,7 +7,16 @@ import { EquationDrawer } from '../terminal/EquationDrawer';
 import { DataBadge } from '../terminal/DataBadge';
 import { EarningsCalibrationStrip } from '../terminal/EarningsCalibrationStrip';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
-import { baseAxisStyle, baseTooltipStyle, fmtCompact, fmtNum, fmtPct, getChartPalette } from '../../lib/format';
+import { TerminalSkeleton } from '../ui/TerminalSkeleton';
+import { fmtCompact, fmtNum, fmtPct } from '../../lib/format';
+import {
+  TERMINAL_MONO_STACK,
+  TERMINAL_TOKENS,
+  buildTerminalTooltip,
+  getMinimalDataZoom,
+  getRightYAxisDefaults,
+  getTerminalXAxisDefaults,
+} from '../../lib/charts/terminal-theme';
 
 interface FundWorkspaceProps {
   fundamentals: FundamentalsResponse | null;
@@ -26,9 +35,10 @@ export const FundWorkspace: React.FC<FundWorkspaceProps> = ({
 }) => {
   const [metric, setMetric] = useState<MultipleKey>('pe');
   const quantContext = useQuantStore((s) => s.quantContext);
-  const p = getChartPalette(theme);
-  const axis = baseAxisStyle(theme);
-  const tooltip = baseTooltipStyle(theme);
+  const t = TERMINAL_TOKENS[theme];
+  const xDefaults = useMemo(() => getTerminalXAxisDefaults(theme), [theme]);
+  const yRight = useMemo(() => getRightYAxisDefaults(theme, 'right'), [theme]);
+  const yLeft = useMemo(() => getRightYAxisDefaults(theme, 'left'), [theme]);
 
   const pitData = useMemo(() => {
     const bars = history.bars;
@@ -111,27 +121,35 @@ export const FundWorkspace: React.FC<FundWorkspaceProps> = ({
 
   const overlayOption = useMemo<EChartsCoreOption>(() => ({
     animation: false,
-    legend: { top: 2, left: 8, textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' } },
-    tooltip: { ...tooltip, trigger: 'axis' },
-    grid: { left: 56, right: 54, top: 38, bottom: 48 },
-    xAxis: { type: 'category', data: pitData.dates, ...axis },
+    legend: { top: 2, left: 10, right: 54, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
+    tooltip: {
+      trigger: 'axis',
+      confine: true,
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      padding: 0,
+      extraCssText: 'box-shadow:none;',
+      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtNum(val, 2) : '—')),
+    },
+    grid: { left: 52, right: 54, top: 28, bottom: 44 },
+    xAxis: { type: 'category', data: pitData.dates, ...xDefaults },
     yAxis: [
-      { type: 'value', scale: true, name: 'Price', nameTextStyle: { color: p.amber, fontSize: 9 }, ...axis },
+      { type: 'value', scale: true, name: 'Price', nameTextStyle: { color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft },
       {
         type: 'value',
         scale: true,
         name: metricMeta[metric].suffix,
-        nameTextStyle: { color: p.cyan, fontSize: 9 },
-        ...axis,
+        nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK },
+        ...yRight,
         splitLine: { show: false },
       },
     ],
     dataZoom: [
       { type: 'inside', start: 0, end: 100 },
-      { type: 'slider', height: 15, bottom: 4, borderColor: p.border },
+      getMinimalDataZoom(theme, 0),
     ],
     series: [
-      { name: history.meta.symbol, type: 'line', yAxisIndex: 0, data: pitData.closes, showSymbol: false, lineStyle: { color: p.amber, width: 1.5 } },
+      { name: history.meta.symbol, type: 'line', yAxisIndex: 0, data: pitData.closes, showSymbol: false, lineStyle: { color: t.accentPrimary, width: 1.5 } },
       {
         name: metricMeta[metric].label,
         type: 'line',
@@ -139,33 +157,41 @@ export const FundWorkspace: React.FC<FundWorkspaceProps> = ({
         yAxisIndex: 1,
         data: pitData.stepped,
         showSymbol: false,
-        lineStyle: { color: p.cyan, width: 1.7 },
+        lineStyle: { color: t.series[3], width: 1.6 },
       },
     ],
-  }), [pitData, metric, history.meta.symbol, p, axis, tooltip]);
+  }), [pitData, metric, history.meta.symbol, t, xDefaults, yLeft, yRight, theme]);
 
   const earnOption = useMemo<EChartsCoreOption>(() => ({
     animation: false,
-    legend: { top: 2, left: 8, textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' } },
-    tooltip: { ...tooltip, trigger: 'axis' },
-    grid: { left: 48, right: 16, top: 28, bottom: 24 },
-    xAxis: { type: 'category', data: pitData.driftRows.map((r) => r.quarter), ...axis },
-    yAxis: { type: 'value', ...axis, splitNumber: 3 },
+    legend: { top: 2, left: 10, right: 48, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
+    tooltip: {
+      trigger: 'axis',
+      confine: true,
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      padding: 0,
+      extraCssText: 'box-shadow:none;',
+      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtNum(val, 2) : '—')),
+    },
+    grid: { left: 12, right: 48, top: 26, bottom: 24 },
+    xAxis: { type: 'category', data: pitData.driftRows.map((r) => r.quarter), ...xDefaults },
+    yAxis: { type: 'value', ...yRight, splitNumber: 3 },
     series: [
-      { name: 'Estimate EPS', type: 'bar', data: pitData.driftRows.map((r) => r.epsEstimate), itemStyle: { color: p.slate } },
+      { name: 'Estimate EPS', type: 'bar', data: pitData.driftRows.map((r) => r.epsEstimate), itemStyle: { color: t.borderStrong } },
       {
         name: 'Actual EPS',
         type: 'bar',
         data: pitData.driftRows.map((r) => ({
           value: r.epsActual,
-          itemStyle: { color: (r.epsActual ?? 0) >= (r.epsEstimate ?? 0) ? p.emerald : p.rose },
+          itemStyle: { color: (r.epsActual ?? 0) >= (r.epsEstimate ?? 0) ? t.pos : t.neg },
         })),
       },
     ],
-  }), [pitData.driftRows, p, axis, tooltip]);
+  }), [pitData.driftRows, t, xDefaults, yRight, theme]);
 
   if (fundamentalsLoading && !fundamentals) {
-    return <div className="p-6 text-center font-mono text-xs t-text-muted">Loading point-in-time fundamentals...</div>;
+    return <TerminalSkeleton label={`Loading point-in-time fundamentals for ${history.meta.symbol}`} />;
   }
 
   const s = fundamentals?.summary;
@@ -203,10 +229,11 @@ export const FundWorkspace: React.FC<FundWorkspaceProps> = ({
         ]}
       />
 
-      <div className="p-2 flex flex-col gap-2">
+      <div className="flex flex-col gap-px bg-[var(--bg-seam)] border-t border-[var(--bg-seam)]">
         <Panel
           title="Point-in-Time Valuation Multiple Overlay"
           subtitle="Stepped on announcement date (PIT lag +45d where filing date omitted)"
+          noPad
           actions={
             <>
               <DataBadge status={fundamentals?.provenance ?? 'LIVE'} detail={fundamentals?.pitLagApplied ? 'PIT +45d' : undefined} />
@@ -222,45 +249,55 @@ export const FundWorkspace: React.FC<FundWorkspaceProps> = ({
           <EquationDrawer equations={equations} />
         </Panel>
 
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-2">
-          <Panel title="Earnings Surprise Tracker" subtitle="Consensus estimate vs. actual reported EPS">
-            <SyncedChart option={earnOption} height={210} testId="fund-earnings-chart" />
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+          <Panel
+            title="Earnings Surprise Tracker"
+            subtitle="Consensus estimate vs. actual reported EPS"
+            className="xl:col-span-5"
+            noPad
+          >
+            <SyncedChart option={earnOption} height={215} testId="fund-earnings-chart" />
           </Panel>
-          <Panel title="Post-Earnings Reaction Table" subtitle="1-day & 5-day price drift after announcement date">
+          <Panel
+            title="Post-Earnings Reaction Table"
+            subtitle="1-day & 5-day price drift after announcement date"
+            className="xl:col-span-7"
+            noPad
+          >
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-[11px]">
+              <table className="w-full text-left border-collapse font-mono text-[11px]">
                 <thead>
-                  <tr className="border-b t-border t-surface-alt t-text-muted">
-                    <th className="px-2.5 py-1.5 font-medium">Quarter</th>
-                    <th className="px-2.5 py-1.5 font-medium">Ann. Date</th>
-                    <th className="px-2.5 py-1.5 font-medium text-right">Est / Act</th>
-                    <th className="px-2.5 py-1.5 font-medium text-right">Surprise</th>
-                    <th className="px-2.5 py-1.5 font-medium text-right">1d Drift</th>
-                    <th className="px-2.5 py-1.5 font-medium text-right">5d Drift</th>
+                  <tr className="h-7 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                    <th className="px-3 font-medium">Quarter</th>
+                    <th className="px-2 font-medium">Ann. Date</th>
+                    <th className="px-2 font-medium text-right">Est / Act</th>
+                    <th className="px-2 font-medium text-right">Surprise</th>
+                    <th className="px-2 font-medium text-right">1d Drift</th>
+                    <th className="px-3 font-medium text-right">5d Drift</th>
                   </tr>
                 </thead>
                 <tbody>
                   {pitData.driftRows.map((r) => (
-                    <tr key={r.quarter} className="border-b t-border last:border-b-0 hover:bg-[var(--bg-hover)]">
-                      <td className="num px-2.5 py-1.5 t-text-secondary whitespace-nowrap">{r.quarter}</td>
-                      <td className="num px-2.5 py-1.5 t-text-muted whitespace-nowrap">
+                    <tr key={r.quarter} className="h-7 border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)] transition-colors">
+                      <td className="num px-3 text-[var(--text-secondary)] whitespace-nowrap">{r.quarter}</td>
+                      <td className="num px-2 text-[var(--text-muted)] whitespace-nowrap">
                         {r.announcementDate}
                         {r.pitEstimated ? '*' : ''}
                       </td>
-                      <td className="num px-2.5 py-1.5 text-right t-text whitespace-nowrap">{fmtNum(r.epsEstimate)} / {fmtNum(r.epsActual)}</td>
-                      <td className={`num px-2.5 py-1.5 text-right font-semibold whitespace-nowrap ${(r.surprisePercent ?? 0) >= 0 ? 'text-[var(--accent-emerald)]' : 'text-[var(--accent-rose)]'}`}>
+                      <td className="num px-2 text-right text-[var(--text-primary)] whitespace-nowrap">{fmtNum(r.epsEstimate)} / {fmtNum(r.epsActual)}</td>
+                      <td className={`num px-2 text-right font-semibold whitespace-nowrap ${(r.surprisePercent ?? 0) >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'}`}>
                         {fmtPct(r.surprisePercent, 1, true)}
                       </td>
-                      <td className={`num px-2.5 py-1.5 text-right whitespace-nowrap ${(r.drift1d ?? 0) >= 0 ? 'text-[var(--accent-emerald)]' : 'text-[var(--accent-rose)]'}`}>
+                      <td className={`num px-2 text-right whitespace-nowrap ${(r.drift1d ?? 0) >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'}`}>
                         {fmtPct(r.drift1d, 2, true)}
                       </td>
-                      <td className={`num px-2.5 py-1.5 text-right whitespace-nowrap ${(r.drift5d ?? 0) >= 0 ? 'text-[var(--accent-emerald)]' : 'text-[var(--accent-rose)]'}`}>
+                      <td className={`num px-3 text-right whitespace-nowrap ${(r.drift5d ?? 0) >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'}`}>
                         {fmtPct(r.drift5d, 2, true)}
                       </td>
                     </tr>
                   ))}
                   {pitData.driftRows.length === 0 && (
-                    <tr><td colSpan={6} className="px-3 py-4 text-center t-text-muted">No quarterly earnings history available for this instrument.</td></tr>
+                    <tr><td colSpan={6} className="px-3 py-4 text-center text-[var(--text-muted)]">No quarterly earnings history available for this instrument.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -268,27 +305,32 @@ export const FundWorkspace: React.FC<FundWorkspaceProps> = ({
           </Panel>
         </div>
 
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-2">
-          <Panel title="Quarterly Financial Statements (PIT)" subtitle="Most recent periods returned by Yahoo Finance">
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+          <Panel
+            title="Quarterly Financial Statements (PIT)"
+            subtitle="Most recent periods returned by Yahoo Finance"
+            className="xl:col-span-7"
+            noPad
+          >
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-[11px]">
+              <table className="w-full text-left border-collapse font-mono text-[11px]">
                 <thead>
-                  <tr className="border-b t-border t-surface-alt t-text-muted">
-                    <th className="px-2.5 py-1.5 font-medium">Fiscal End</th>
-                    <th className="px-2.5 py-1.5 font-medium text-right">Revenue</th>
-                    <th className="px-2.5 py-1.5 font-medium text-right">EBITDA</th>
-                    <th className="px-2.5 py-1.5 font-medium text-right">Net Inc.</th>
-                    <th className="px-2.5 py-1.5 font-medium text-right">FCF</th>
+                  <tr className="h-7 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                    <th className="px-3 font-medium">Fiscal End</th>
+                    <th className="px-2 font-medium text-right">Revenue</th>
+                    <th className="px-2 font-medium text-right">EBITDA</th>
+                    <th className="px-2 font-medium text-right">Net Inc.</th>
+                    <th className="px-3 font-medium text-right">FCF</th>
                   </tr>
                 </thead>
                 <tbody>
                   {(fundamentals?.quarterly ?? []).slice(-6).reverse().map((q) => (
-                    <tr key={q.fiscalDate} className="border-b t-border last:border-b-0 hover:bg-[var(--bg-hover)]">
-                      <td className="num px-2.5 py-1.5 t-text-secondary whitespace-nowrap">{q.fiscalDate}</td>
-                      <td className="num px-2.5 py-1.5 text-right t-text whitespace-nowrap">{fmtCompact(q.revenue, '$')}</td>
-                      <td className="num px-2.5 py-1.5 text-right t-text whitespace-nowrap">{fmtCompact(q.ebitda, '$')}</td>
-                      <td className="num px-2.5 py-1.5 text-right t-text whitespace-nowrap">{fmtCompact(q.netIncome, '$')}</td>
-                      <td className="num px-2.5 py-1.5 text-right text-[var(--accent-cyan)] whitespace-nowrap">{fmtCompact(q.freeCashFlow, '$')}</td>
+                    <tr key={q.fiscalDate} className="h-7 border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)] transition-colors">
+                      <td className="num px-3 text-[var(--text-secondary)] whitespace-nowrap">{q.fiscalDate}</td>
+                      <td className="num px-2 text-right text-[var(--text-primary)] whitespace-nowrap">{fmtCompact(q.revenue, '$')}</td>
+                      <td className="num px-2 text-right text-[var(--text-primary)] whitespace-nowrap">{fmtCompact(q.ebitda, '$')}</td>
+                      <td className="num px-2 text-right text-[var(--text-primary)] whitespace-nowrap">{fmtCompact(q.netIncome, '$')}</td>
+                      <td className="num px-3 text-right text-[var(--series-4)] whitespace-nowrap">{fmtCompact(q.freeCashFlow, '$')}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -296,30 +338,35 @@ export const FundWorkspace: React.FC<FundWorkspaceProps> = ({
             </div>
           </Panel>
 
-          <Panel title="Corporate Actions & Ownership" subtitle={`Div Yield: ${fmtPct(s?.dividendYield, 2)} · Payout: ${fmtPct(s?.payoutRatio, 1)} · Next Earn: ${s?.nextEarningsDate ?? '—'}`}>
-            <div className="grid grid-cols-2 gap-px bg-[var(--border-hairline)]">
-              <div className="t-surface p-2.5">
-                <div className="text-[10px] font-medium t-text-muted mb-1.5">Recent Dividends ({history.dividends.length})</div>
-                <div className="flex flex-col gap-1 max-h-[140px] overflow-y-auto">
+          <Panel
+            title="Corporate Actions & Ownership"
+            subtitle={`Div Yield: ${fmtPct(s?.dividendYield, 2)} · Payout: ${fmtPct(s?.payoutRatio, 1)} · Next Earn: ${s?.nextEarningsDate ?? '—'}`}
+            className="xl:col-span-5"
+            noPad
+          >
+            <div className="grid grid-cols-2 gap-px bg-[var(--bg-seam)]">
+              <div className="bg-[var(--bg-panel)] p-3">
+                <div className="font-mono text-[10px] uppercase tracking-[0.05em] text-[var(--text-muted)] mb-2">Recent Dividends ({history.dividends.length})</div>
+                <div className="flex flex-col divide-y divide-[var(--border-subtle)] max-h-[144px] overflow-y-auto">
                   {history.dividends.slice(-6).reverse().map((d) => (
-                    <div key={d.date} className="flex justify-between num text-[11px]">
-                      <span className="t-text-muted">{d.date}</span>
-                      <span className="text-[var(--accent-cyan)]">{fmtNum(d.amount, 4)}</span>
+                    <div key={d.date} className="flex justify-between py-1 num font-mono text-[11px]">
+                      <span className="text-[var(--text-muted)]">{d.date}</span>
+                      <span className="text-[var(--series-4)]">{fmtNum(d.amount, 4)}</span>
                     </div>
                   ))}
-                  {history.dividends.length === 0 && <span className="text-[11px] t-text-muted">None in period</span>}
+                  {history.dividends.length === 0 && <span className="font-mono text-[10px] text-[var(--text-muted)]">None in period</span>}
                 </div>
               </div>
-              <div className="t-surface p-2.5">
-                <div className="text-[10px] font-medium t-text-muted mb-1.5">Stock Splits ({history.splits.length})</div>
-                <div className="flex flex-col gap-1 max-h-[140px] overflow-y-auto">
+              <div className="bg-[var(--bg-panel)] p-3">
+                <div className="font-mono text-[10px] uppercase tracking-[0.05em] text-[var(--text-muted)] mb-2">Stock Splits ({history.splits.length})</div>
+                <div className="flex flex-col divide-y divide-[var(--border-subtle)] max-h-[144px] overflow-y-auto">
                   {history.splits.slice(-6).reverse().map((sp) => (
-                    <div key={sp.date} className="flex justify-between num text-[11px]">
-                      <span className="t-text-muted">{sp.date}</span>
-                      <span className="text-[var(--accent-amber)]">{sp.label}</span>
+                    <div key={sp.date} className="flex justify-between py-1 num font-mono text-[11px]">
+                      <span className="text-[var(--text-muted)]">{sp.date}</span>
+                      <span className="text-[var(--accent-primary)]">{sp.label}</span>
                     </div>
                   ))}
-                  {history.splits.length === 0 && <span className="text-[11px] t-text-muted">None in period</span>}
+                  {history.splits.length === 0 && <span className="font-mono text-[10px] text-[var(--text-muted)]">None in period</span>}
                 </div>
               </div>
             </div>

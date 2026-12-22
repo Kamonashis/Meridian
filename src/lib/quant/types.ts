@@ -15,7 +15,15 @@ export type WorkspaceId =
   | 'VAL'
   | 'STRAT'
   | 'SYNTH'
-  | 'STRESS';
+  | 'STRESS'
+  | 'ALERT'
+  | 'HEDGE'
+  | 'PAIRS'
+  | 'ALLOC'
+  | 'CREDIT'
+  | 'SCRIPT'
+  | 'SCAN'
+  | 'BLOTTER';
 export type ThemeMode = 'dark' | 'light';
 export type RegimeFilter = 'ALL' | 0 | 1 | 2;
 export type SeriesBasis = 'RAW' | 'RESIDUAL';
@@ -333,4 +341,50 @@ export interface LiveTick {
   receivedAt: number; // server broadcast ms
 }
 
+export interface CreditBalanceSheetSnapshot {
+  symbol: string;
+  shortName: string;
+  currency: string;
+  quoteType: string;
+  marketCap: number | null;
+  sharesOutstanding: number | null;
+  totalDebt: number | null;
+  shortTermDebt: number | null;
+  longTermDebt: number | null;
+  kmvDefaultBarrier: number | null;
+  barrierEstimated: boolean;
+  totalCash: number | null;
+  ebitda: number | null;
+  interestExpense: number | null;
+  interestCoverage: number | null;
+  isIndexOrEtf: boolean;
+  hasCorporateDebt: boolean;
+  provenance: ProvenanceStatus;
+}
 
+export interface CreditApiResponse {
+  symbol: string;
+  range: Range;
+  alignedDates: string[];
+  yields: {
+    irx: (number | null)[]; // 0.25Y decimal annual yield
+    fvx: (number | null)[]; // 5Y decimal annual yield
+    tnx: (number | null)[]; // 10Y decimal annual yield
+    tyx: (number | null)[]; // 30Y decimal annual yield
+  };
+  yieldProvenance: Record<'irx' | 'fvx' | 'tnx' | 'tyx', ProvenanceStatus>;
+  etfCloses: {
+    SHY: (number | null)[];
+    IEF: (number | null)[];
+    TLT: (number | null)[];
+    LQD: (number | null)[];
+    HYG: (number | null)[];
+    GSPC: (number | null)[];
+  };
+  symbolCloses: (number | null)[];
+  lastSymbolPrice: number | null;
+  balanceSheet: CreditBalanceSheetSnapshot;
+  provenance: ProvenanceStatus;
+  fetchedAt: string;
+  warnings?: string[];
+}

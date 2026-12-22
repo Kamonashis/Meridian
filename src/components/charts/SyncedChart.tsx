@@ -60,97 +60,97 @@ export interface TerminalChartTheme {
   };
 }
 
-const MONO_STACK = 'JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace';
+const MONO_STACK = '"IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 
 export const TERMINAL_ECHARTS_THEMES: Record<ThemeMode, TerminalChartTheme> = {
   dark: {
     backgroundColor: 'transparent',
-    color: ['#f59e0b', '#06b6d4', '#10b981', '#f43f5e', '#818cf8', '#a78bfa', '#eab308', '#ec4899'],
-    textStyle: { fontFamily: MONO_STACK, color: '#b6c0d2' },
+    color: ['#ECEFF4', '#3B82F6', '#E5A00D', '#22B8CF', '#A78BFA', '#F04452'],
+    textStyle: { fontFamily: MONO_STACK, color: '#8E98A8' },
     title: {
-      textStyle: { color: '#eef2f7' },
-      subtextStyle: { color: '#7c879b' },
+      textStyle: { color: '#ECEFF4' },
+      subtextStyle: { color: '#596273' },
     },
     legend: {
-      textStyle: { color: '#b6c0d2' },
-      pageTextStyle: { color: '#7c879b' },
-      pageIconColor: '#f59e0b',
-      pageIconInactiveColor: '#334155',
+      textStyle: { color: '#8E98A8' },
+      pageTextStyle: { color: '#596273' },
+      pageIconColor: '#E5A00D',
+      pageIconInactiveColor: '#2C3340',
     },
     tooltip: {
-      backgroundColor: 'rgba(13, 17, 25, 0.96)',
-      borderColor: '#2a3449',
+      backgroundColor: '#12151A',
+      borderColor: '#2C3340',
       borderWidth: 1,
-      textStyle: { color: '#eef2f7', fontFamily: MONO_STACK },
+      textStyle: { color: '#ECEFF4', fontFamily: MONO_STACK },
       axisPointer: {
-        lineStyle: { color: '#94a3b8', width: 1, type: 'dashed' },
-        crossStyle: { color: '#94a3b8', width: 1, type: 'dashed' },
-        label: { backgroundColor: '#1f2937', color: '#f8fafc' },
+        lineStyle: { color: 'rgba(229, 160, 13, 0.45)', width: 1, type: 'dashed' },
+        crossStyle: { color: 'rgba(229, 160, 13, 0.45)', width: 1, type: 'dashed' },
+        label: { backgroundColor: '#222834', color: '#ECEFF4' },
       },
     },
     categoryAxis: {
-      axisLine: { lineStyle: { color: '#1f2636' } },
-      axisTick: { lineStyle: { color: '#1f2636' } },
-      axisLabel: { color: '#7c879b' },
-      splitLine: { lineStyle: { color: 'rgba(148, 163, 184, 0.08)', type: 'dashed' } },
+      axisLine: { lineStyle: { color: 'transparent' } },
+      axisTick: { lineStyle: { color: 'transparent' } },
+      axisLabel: { color: '#596273' },
+      splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.05)', type: 'dashed' } },
     },
     valueAxis: {
-      axisLine: { lineStyle: { color: '#1f2636' } },
-      axisTick: { lineStyle: { color: '#1f2636' } },
-      axisLabel: { color: '#7c879b' },
-      splitLine: { lineStyle: { color: 'rgba(148, 163, 184, 0.08)', type: 'dashed' } },
+      axisLine: { lineStyle: { color: 'transparent' } },
+      axisTick: { lineStyle: { color: 'transparent' } },
+      axisLabel: { color: '#8E98A8' },
+      splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.05)', type: 'dashed' } },
     },
     dataZoom: {
-      backgroundColor: 'rgba(17, 21, 30, 0.7)',
-      borderColor: '#1f2636',
-      fillerColor: 'rgba(245, 158, 11, 0.16)',
-      handleStyle: { color: '#f59e0b', borderColor: '#f59e0b' },
-      textStyle: { color: '#7c879b' },
+      backgroundColor: 'transparent',
+      borderColor: '#1C2029',
+      fillerColor: 'rgba(236, 239, 244, 0.08)',
+      handleStyle: { color: '#2C3340', borderColor: '#8E98A8' },
+      textStyle: { color: '#596273' },
     },
   },
   light: {
     backgroundColor: 'transparent',
-    color: ['#b45309', '#0e7490', '#047857', '#be123c', '#4338ca', '#6d28d9', '#a16207', '#be185d'],
-    textStyle: { fontFamily: MONO_STACK, color: '#334155' },
+    color: ['#0F1218', '#1D4ED8', '#B4690E', '#0E7490', '#6D28D9', '#C92A3E'],
+    textStyle: { fontFamily: MONO_STACK, color: '#4E5869' },
     title: {
-      textStyle: { color: '#0f172a' },
-      subtextStyle: { color: '#64748b' },
+      textStyle: { color: '#0F1218' },
+      subtextStyle: { color: '#7E889B' },
     },
     legend: {
-      textStyle: { color: '#334155' },
-      pageTextStyle: { color: '#64748b' },
-      pageIconColor: '#b45309',
-      pageIconInactiveColor: '#cbd5e1',
+      textStyle: { color: '#4E5869' },
+      pageTextStyle: { color: '#7E889B' },
+      pageIconColor: '#B4690E',
+      pageIconInactiveColor: '#C5CCD8',
     },
     tooltip: {
-      backgroundColor: 'rgba(255, 255, 255, 0.98)',
-      borderColor: '#cbd5e1',
+      backgroundColor: '#F6F7F9',
+      borderColor: '#C5CCD8',
       borderWidth: 1,
-      textStyle: { color: '#0f172a', fontFamily: MONO_STACK },
+      textStyle: { color: '#0F1218', fontFamily: MONO_STACK },
       axisPointer: {
-        lineStyle: { color: '#475569', width: 1, type: 'dashed' },
-        crossStyle: { color: '#475569', width: 1, type: 'dashed' },
-        label: { backgroundColor: '#0f172a', color: '#f8fafc' },
+        lineStyle: { color: 'rgba(180, 105, 14, 0.45)', width: 1, type: 'dashed' },
+        crossStyle: { color: 'rgba(180, 105, 14, 0.45)', width: 1, type: 'dashed' },
+        label: { backgroundColor: '#E3E7EE', color: '#0F1218' },
       },
     },
     categoryAxis: {
-      axisLine: { lineStyle: { color: '#cbd5e1' } },
-      axisTick: { lineStyle: { color: '#cbd5e1' } },
-      axisLabel: { color: '#475569' },
-      splitLine: { lineStyle: { color: 'rgba(100, 116, 139, 0.16)', type: 'dashed' } },
+      axisLine: { lineStyle: { color: 'transparent' } },
+      axisTick: { lineStyle: { color: 'transparent' } },
+      axisLabel: { color: '#7E889B' },
+      splitLine: { lineStyle: { color: 'rgba(15, 18, 24, 0.06)', type: 'dashed' } },
     },
     valueAxis: {
-      axisLine: { lineStyle: { color: '#cbd5e1' } },
-      axisTick: { lineStyle: { color: '#cbd5e1' } },
-      axisLabel: { color: '#475569' },
-      splitLine: { lineStyle: { color: 'rgba(100, 116, 139, 0.16)', type: 'dashed' } },
+      axisLine: { lineStyle: { color: 'transparent' } },
+      axisTick: { lineStyle: { color: 'transparent' } },
+      axisLabel: { color: '#4E5869' },
+      splitLine: { lineStyle: { color: 'rgba(15, 18, 24, 0.06)', type: 'dashed' } },
     },
     dataZoom: {
-      backgroundColor: 'rgba(241, 245, 249, 0.85)',
-      borderColor: '#cbd5e1',
-      fillerColor: 'rgba(180, 83, 9, 0.14)',
-      handleStyle: { color: '#b45309', borderColor: '#b45309' },
-      textStyle: { color: '#475569' },
+      backgroundColor: 'transparent',
+      borderColor: '#E2E5EC',
+      fillerColor: 'rgba(15, 18, 24, 0.07)',
+      handleStyle: { color: '#C5CCD8', borderColor: '#4E5869' },
+      textStyle: { color: '#7E889B' },
     },
   },
 };
@@ -207,6 +207,7 @@ export interface SyncedChartProps {
   chartId?: string;
   /** Human-readable chart title used in exported PDF tear-sheets. */
   exportTitle?: string;
+  id?: string;
   className?: string;
   testId?: string;
 }
@@ -229,6 +230,7 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
   onChartReady,
   chartId,
   exportTitle,
+  id,
   className = '',
   testId,
 }) => {
@@ -390,6 +392,7 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
   if (emptyMessage) {
     return (
       <div
+        id={id}
         data-testid={testId}
         className={`flex w-full min-w-0 items-center justify-center font-mono text-xs t-text-muted ${className}`}
         style={{ height: heightStyle }}
@@ -402,6 +405,7 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
   return (
     <div
       ref={containerRef}
+      id={id}
       data-testid={testId}
       data-theme={activeTheme}
       data-sync-group={syncGroup || undefined}

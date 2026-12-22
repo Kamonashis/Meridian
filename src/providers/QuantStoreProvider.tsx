@@ -36,7 +36,14 @@ export const QuantStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       decoded.showOptionsLevelsOnTape !== undefined ||
       decoded.activeCrisisId ||
       decoded.customCrisisWindow ||
-      decoded.portfolioPositions,
+      decoded.portfolioPositions ||
+      decoded.pairsLeg2 ||
+      decoded.pairsBasis ||
+      decoded.pairsKalmanDelta !== undefined ||
+      decoded.pairsEngine ||
+      decoded.allocBasket ||
+      decoded.allocConfig ||
+      decoded.creditConfig,
     );
 
     if (hasValidPatch) {
@@ -55,6 +62,13 @@ export const QuantStoreProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         activeCrisisId: decoded.activeCrisisId,
         customCrisisWindow: decoded.customCrisisWindow,
         portfolioPositions: decoded.portfolioPositions,
+        pairsLeg2: decoded.pairsLeg2,
+        pairsBasis: decoded.pairsBasis,
+        pairsKalmanDelta: decoded.pairsKalmanDelta,
+        pairsEngine: decoded.pairsEngine,
+        allocBasket: decoded.allocBasket,
+        allocConfig: decoded.allocConfig,
+        creditConfig: decoded.creditConfig,
       });
     }
 

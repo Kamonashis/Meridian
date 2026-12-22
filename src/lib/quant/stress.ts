@@ -130,6 +130,14 @@ function optionValueOrIntrinsic(
   return blackScholesGreeks(type, spot, strike, T, r, iv, q);
 }
 
+function remainingYearsToExpiry(expirationIso: string, nowMs = Date.now()): number {
+  const expMs = Date.parse(expirationIso);
+  if (!Number.isFinite(expMs)) return 30 / 365;
+  const days = (expMs - nowMs) / (1000 * 60 * 60 * 24);
+  if (days <= 0) return 0;
+  return days / 365;
+}
+
 export function computePortfolioTelemetry(
   positions: PortfolioPosition[],
   spots: Record<string, number>,
@@ -156,7 +164,7 @@ export function computePortfolioTelemetry(
       netDeltaDollars += mv;
     } else {
       const mult = sign * pos.contracts * pos.multiplier;
-      const T = Math.max(1 / 3650, timeToExpiryYears(pos.expiryDate));
+      const T = remainingYearsToExpiry(pos.expiryDate);
       const iv = Math.max(0.03, Math.min(3.5, pos.impliedVol));
       const g = optionValueOrIntrinsic(pos.optionType === 'CALL' ? 'call' : 'put', spot, pos.strike, T, riskFreeRate, iv, pos.dividendYield);
       const mv = mult * g.price;
@@ -240,7 +248,7 @@ export function evaluatePortfolioShock(
     } else {
       const mult = sign * pos.contracts * pos.multiplier;
       const optType = pos.optionType === 'CALL' ? 'call' : 'put';
-      const T0 = Math.max(1 / 3650, timeToExpiryYears(pos.expiryDate));
+      const T0 = remainingYearsToExpiry(pos.expiryDate);
       const T1 = Math.max(0, T0 - dtYears);
       const iv0 = Math.max(0.03, Math.min(3.5, pos.impliedVol));
 
@@ -599,7 +607,7 @@ export function computeCorrelationRiskAnalysis(
     const sign = pos.side === 'LONG' ? 1 : -1;
     const S0 = Math.max(1e-4, spots[pos.symbol] ?? pos.currentPrice ?? 1);
     if (pos.kind === 'EQUITY') return sign * pos.quantity * S0;
-    const Texp = Math.max(1 / 3650, timeToExpiryYears(pos.expiryDate));
+    const Texp = remainingYearsToExpiry(pos.expiryDate);
     const g = optionValueOrIntrinsic(
       pos.optionType === 'CALL' ? 'call' : 'put',
       S0,
@@ -828,7 +836,7 @@ export function runHistoricalCrisisReplay(
     const sign = pos.side === 'LONG' ? 1 : -1;
     const S0 = Math.max(1e-4, apiData.spots[pos.symbol] ?? pos.currentPrice ?? 1);
     const rPath = ratioPaths[pos.symbol];
-    const T0 = pos.kind === 'OPTION' ? Math.max(1 / 3650, timeToExpiryYears(pos.expiryDate)) : 0;
+    const T0 = pos.kind === 'OPTION' ? remainingYearsToExpiry(pos.expiryDate) : 0;
     const iv0 = pos.kind === 'OPTION' ? Math.max(0.03, pos.impliedVol) : 0;
 
     return dates.map((_, t) => {

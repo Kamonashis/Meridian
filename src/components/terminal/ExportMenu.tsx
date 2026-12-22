@@ -133,7 +133,7 @@ export const ExportMenu: React.FC = () => {
         aria-haspopup="menu"
         data-testid="export-menu-button"
         title="Export PDF tear-sheet, executive dossier, CSV, or JSON snapshot"
-        className="flex items-center gap-1 h-8 rounded border t-border t-surface-alt px-2 font-mono text-[10px] font-medium t-text-secondary hover:t-text hover:border-[var(--accent-amber)] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        className="flex items-center gap-1 h-[26px] rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 font-mono text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0"
       >
         <Download className="h-3 w-3 shrink-0" />
         <span className="hidden sm:inline">Export</span>
@@ -143,26 +143,26 @@ export const ExportMenu: React.FC = () => {
         <div
           role="menu"
           data-testid="export-menu-dropdown"
-          className="absolute right-0 top-9 z-50 w-72 max-w-[calc(100vw-24px)] rounded border t-border t-surface shadow-2xl p-2 flex flex-col gap-1.5 text-[11px]"
+          className="absolute right-0 top-8 z-50 w-72 max-w-[calc(100vw-24px)] rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-[0_16px_40px_rgba(0,0,0,0.4)] p-2 flex flex-col gap-1.5 text-[11px]"
         >
-          <div className="px-1.5 pt-0.5 pb-1 border-b t-border flex items-center justify-between">
-            <span className="font-mono text-[10px] font-semibold text-[var(--accent-amber)] uppercase tracking-wider">
+          <div className="px-1.5 pt-0.5 pb-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between">
+            <span className="font-mono text-[10px] font-semibold text-[var(--accent-primary)] uppercase tracking-[0.06em]">
               Institutional Export
             </span>
-            <span className="font-mono text-[9px] t-text-muted">2× Vector + Canvas</span>
+            <span className="font-mono text-[9px] text-[var(--text-muted)]">2× Vector + Canvas</span>
           </div>
 
           {/* PDF Theme Toggle */}
-          <div className="flex items-center justify-between gap-1 px-1.5 py-1 rounded t-surface-alt border t-border">
-            <span className="font-mono text-[10px] t-text-muted">PDF Style</span>
+          <div className="flex items-center justify-between gap-1 px-1.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
+            <span className="font-mono text-[10px] uppercase tracking-[0.05em] text-[var(--text-muted)]">PDF Style</span>
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
                 onClick={() => setPdfTheme('light')}
-                className={`flex items-center gap-1 px-1.5 py-0.5 rounded-sm font-mono text-[9px] cursor-pointer transition-colors ${
+                className={`flex items-center gap-1 h-[20px] px-1.5 rounded-[2px] font-mono text-[9px] cursor-pointer transition-colors ${
                   pdfTheme === 'light'
-                    ? 'bg-[var(--accent-amber)] text-slate-950 font-semibold'
-                    : 't-text-secondary hover:t-text'
+                    ? 'bg-[var(--accent-primary)] text-[#08090B] font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <Sun className="h-2.5 w-2.5" />
@@ -171,10 +171,10 @@ export const ExportMenu: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setPdfTheme('dark')}
-                className={`flex items-center gap-1 px-1.5 py-0.5 rounded-sm font-mono text-[9px] cursor-pointer transition-colors ${
+                className={`flex items-center gap-1 h-[20px] px-1.5 rounded-[2px] font-mono text-[9px] cursor-pointer transition-colors ${
                   pdfTheme === 'dark'
-                    ? 'bg-[var(--accent-cyan)] text-slate-950 font-semibold'
-                    : 't-text-secondary hover:t-text'
+                    ? 'bg-[var(--series-4)] text-[#08090B] font-semibold'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <Moon className="h-2.5 w-2.5" />
@@ -188,14 +188,14 @@ export const ExportMenu: React.FC = () => {
             role="menuitem"
             onClick={handleTearSheet}
             disabled={busy !== null}
-            className="flex items-start gap-2 rounded px-2 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50"
+            className="flex items-start gap-2 rounded-[2px] px-2 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50"
           >
-            <FileText className="h-3.5 w-3.5 text-[var(--accent-amber)] mt-0.5 shrink-0" />
+            <FileText className="h-3.5 w-3.5 text-[var(--accent-primary)] mt-0.5 shrink-0" />
             <div className="min-w-0">
-              <div className="font-medium t-text leading-tight">
+              <div className="font-medium text-[var(--text-primary)] leading-tight">
                 {busy === 'tearsheet' ? 'Generating Tear-Sheet...' : 'Active Workspace Tear-Sheet (PDF)'}
               </div>
-              <div className="text-[10px] t-text-muted leading-tight mt-0.5">
+              <div className="text-[10px] text-[var(--text-muted)] leading-tight mt-0.5">
                 KPI strip, live 2× charts & fitted equations
               </div>
             </div>
@@ -206,29 +206,29 @@ export const ExportMenu: React.FC = () => {
             role="menuitem"
             onClick={handleDossier}
             disabled={busy !== null}
-            className="flex items-start gap-2 rounded px-2 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50"
+            className="flex items-start gap-2 rounded-[2px] px-2 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-50"
           >
-            <FileText className="h-3.5 w-3.5 text-[var(--accent-cyan)] mt-0.5 shrink-0" />
+            <FileText className="h-3.5 w-3.5 text-[var(--series-4)] mt-0.5 shrink-0" />
             <div className="min-w-0">
-              <div className="font-medium t-text leading-tight">
+              <div className="font-medium text-[var(--text-primary)] leading-tight">
                 {busy === 'dossier' ? 'Building 4-Page Dossier...' : 'Executive Risk Dossier (4-Page PDF)'}
               </div>
-              <div className="text-[10px] t-text-muted leading-tight mt-0.5">
+              <div className="text-[10px] text-[var(--text-muted)] leading-tight mt-0.5">
                 Vol, Markov, EVT, VaR backtest & Stress book
               </div>
             </div>
           </button>
 
-          <div className="h-px bg-[var(--border-hairline)] my-0.5" />
+          <div className="h-px bg-[var(--border-subtle)] my-0.5" />
 
           <button
             type="button"
             role="menuitem"
             onClick={() => setIncludeMetaHeader((v) => !v)}
-            className="flex items-center justify-between px-2 py-1 text-[10px] font-mono t-text-secondary hover:t-text rounded hover:bg-[var(--bg-hover)] cursor-pointer"
+            className="flex items-center justify-between px-2 py-1 text-[10px] font-mono text-[var(--text-secondary)] hover:text-[var(--text-primary)] rounded-[2px] hover:bg-[var(--bg-hover)] cursor-pointer"
           >
             <span>Include 4-line # metadata header</span>
-            <span className={`flex h-3.5 w-3.5 items-center justify-center rounded-sm border ${includeMetaHeader ? 'border-[var(--accent-emerald)] bg-[var(--accent-emerald)]/20 text-[var(--accent-emerald)]' : 't-border'}`}>
+            <span className={`flex h-3.5 w-3.5 items-center justify-center rounded-[2px] border ${includeMetaHeader ? 'border-[var(--pos)] bg-[var(--pos-soft)] text-[var(--pos)]' : 'border-[var(--border-strong)]'}`}>
               {includeMetaHeader && <Check className="h-2.5 w-2.5" />}
             </span>
           </button>
@@ -237,25 +237,25 @@ export const ExportMenu: React.FC = () => {
             type="button"
             role="menuitem"
             onClick={handleCsv}
-            className="flex items-start gap-2 rounded px-2 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            className="flex items-start gap-2 rounded-[2px] px-2 py-1.5 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           >
-            <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--accent-emerald)] mt-0.5 shrink-0" />
+            <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--pos)] mt-0.5 shrink-0" />
             <div className="min-w-0">
-              <div className="font-medium t-text leading-tight">Download Workspace CSV</div>
-              <div className="text-[10px] t-text-muted leading-tight mt-0.5">
+              <div className="font-medium text-[var(--text-primary)] leading-tight">Download Workspace CSV</div>
+              <div className="text-[10px] text-[var(--text-muted)] leading-tight mt-0.5">
                 RFC-4180 UTF-8 · Formula-safe · ISO dates
               </div>
             </div>
           </button>
 
-          <div className="h-px bg-[var(--border-hairline)] my-0.5" />
+          <div className="h-px bg-[var(--border-subtle)] my-0.5" />
 
           <div className="grid grid-cols-2 gap-1">
             <button
               type="button"
               role="menuitem"
               onClick={handleJsonExport}
-              className="flex items-center justify-center gap-1 rounded border t-border t-surface-alt px-2 py-1.5 font-mono text-[10px] t-text-secondary hover:t-text hover:border-[var(--accent-amber)] cursor-pointer"
+              className="flex items-center justify-center gap-1 h-[26px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent-primary)] cursor-pointer transition-colors"
             >
               <FileJson className="h-3 w-3 shrink-0" />
               Save JSON
@@ -264,7 +264,7 @@ export const ExportMenu: React.FC = () => {
               type="button"
               role="menuitem"
               onClick={() => fileInputRef.current?.click()}
-              className="flex items-center justify-center gap-1 rounded border t-border t-surface-alt px-2 py-1.5 font-mono text-[10px] t-text-secondary hover:t-text hover:border-[var(--accent-cyan)] cursor-pointer"
+              className="flex items-center justify-center gap-1 h-[26px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--series-4)] cursor-pointer transition-colors"
             >
               <Upload className="h-3 w-3 shrink-0" />
               Load JSON

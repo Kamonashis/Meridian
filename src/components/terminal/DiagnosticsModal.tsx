@@ -6,6 +6,7 @@ import { getDiagnosticsSnapshot } from '../../lib/diagnostics';
 import type { CacheStats } from '../../lib/server/cache';
 import type { WorkspaceId } from '../../lib/quant/types';
 import { fmtNum, fmtPct } from '../../lib/format';
+import { StatusPill } from '../ui/StatusPill';
 
 interface DiagnosticsModalProps {
   open: boolean;
@@ -119,12 +120,8 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ open, onClos
     },
   ];
 
-  const badgeClass = (status: ReadinessItem['status']) =>
-    status === 'READY'
-      ? 'text-[var(--accent-emerald)] border-[var(--accent-emerald)]/40 bg-[var(--accent-emerald)]/10'
-      : status === 'LIMITED'
-        ? 'text-[var(--accent-amber)] border-[var(--accent-amber)]/40 bg-[var(--accent-amber)]/10'
-        : 'text-[var(--accent-rose)] border-[var(--accent-rose)]/40 bg-[var(--accent-rose)]/10';
+  const statusTone = (status: ReadinessItem['status']) =>
+    status === 'READY' ? 'pass' : status === 'LIMITED' ? 'warn' : 'fail';
 
   return (
     <div
@@ -136,17 +133,17 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ open, onClos
       data-testid="diagnostics-modal"
     >
       <div
-        className="w-full max-w-3xl max-h-[86vh] overflow-y-auto rounded border t-border t-surface shadow-2xl flex flex-col"
+        className="w-full max-w-3xl max-h-[86vh] overflow-y-auto rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-[0_24px_64px_rgba(0,0,0,0.55)] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b t-border px-3 py-2.5 sticky top-0 t-surface z-10">
+        <div className="flex items-center justify-between gap-2 h-8 border-b border-[var(--border-subtle)] px-3 sticky top-0 bg-[var(--bg-panel)] z-10">
           <div className="flex items-center gap-2 min-w-0">
-            <Activity className="h-4 w-4 text-[var(--accent-cyan)] shrink-0" />
-            <span className="font-mono text-xs font-semibold t-text truncate">
-              SYSTEM DIAGNOSTICS & READINESS
+            <Activity className="h-3.5 w-3.5 text-[var(--accent-primary)] shrink-0" />
+            <span className="font-mono text-[10px] font-semibold tracking-[0.08em] uppercase text-[var(--text-primary)] truncate">
+              System Diagnostics & Readiness
             </span>
-            <span className="hidden sm:inline font-mono text-[10px] t-text-muted">
+            <span className="hidden sm:inline font-mono text-[10px] text-[var(--text-muted)]">
               {state.symbol} · {state.workspace}
             </span>
           </div>
@@ -154,114 +151,108 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ open, onClos
             <button
               type="button"
               onClick={loadCacheStats}
-              className="flex items-center gap-1 rounded border t-border t-surface-alt px-2 py-1 font-mono text-[10px] t-text-secondary hover:t-text cursor-pointer"
+              className="flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer transition-colors"
             >
-              <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-2.5 w-2.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </button>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close diagnostics modal"
-              className="rounded border t-border t-surface-alt p-1 t-text-muted hover:t-text cursor-pointer"
+              className="flex items-center justify-center h-[22px] w-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer transition-colors"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3 w-3" />
             </button>
           </div>
         </div>
 
-        <div className="p-3 flex flex-col gap-3 text-[11px]" data-refresh={tick}>
+        <div className="flex flex-col gap-px bg-[var(--bg-seam)] text-[11px]" data-refresh={tick}>
           {/* Top Summary Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-px bg-[var(--border-hairline)] border t-border">
-            <div className="t-surface-alt px-2.5 py-2">
-              <div className="font-mono text-[9px] t-text-muted uppercase">Server LRU Cache</div>
-              <div className="num text-xs font-semibold t-text mt-0.5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-px bg-[var(--bg-seam)]">
+            <div className="bg-[var(--bg-panel)] px-3 py-2">
+              <div className="font-mono text-[10px] tracking-[0.06em] text-[var(--text-muted)] uppercase">Server LRU Cache</div>
+              <div className="num font-mono text-[15px] font-medium text-[var(--text-primary)] mt-0.5 leading-tight">
                 {serverStats ? `${serverStats.entries} / ${serverStats.maxEntries}` : '—'}
               </div>
-              <div className="num text-[9px] t-text-muted">
-                Hit rate: {serverStats ? fmtPct(serverStats.hitRate, 1) : '—'}
+              <div className="num font-mono text-[10px] text-[var(--text-muted)] mt-0.5">
+                Hit rate {serverStats ? fmtPct(serverStats.hitRate, 1) : '—'}
               </div>
             </div>
-            <div className="t-surface-alt px-2.5 py-2">
-              <div className="font-mono text-[9px] t-text-muted uppercase">Hits / Miss / Coal.</div>
-              <div className="num text-xs font-semibold text-[var(--accent-cyan)] mt-0.5">
+            <div className="bg-[var(--bg-panel)] px-3 py-2">
+              <div className="font-mono text-[10px] tracking-[0.06em] text-[var(--text-muted)] uppercase">Hits / Miss / Coal.</div>
+              <div className="num font-mono text-[15px] font-medium text-[var(--series-4)] mt-0.5 leading-tight">
                 {serverStats ? `${serverStats.hits} / ${serverStats.misses} / ${serverStats.coalesced}` : '—'}
               </div>
-              <div className="num text-[9px] t-text-muted">
-                Evictions: {serverStats ? serverStats.evictions : '—'}
+              <div className="num font-mono text-[10px] text-[var(--text-muted)] mt-0.5">
+                Evictions {serverStats ? serverStats.evictions : '—'}
               </div>
             </div>
-            <div className="t-surface-alt px-2.5 py-2">
-              <div className="font-mono text-[9px] t-text-muted uppercase">Mounted ECharts</div>
-              <div className="num text-xs font-semibold text-[var(--accent-amber)] mt-0.5">
+            <div className="bg-[var(--bg-panel)] px-3 py-2">
+              <div className="font-mono text-[10px] tracking-[0.06em] text-[var(--text-muted)] uppercase">Mounted ECharts</div>
+              <div className="num font-mono text-[15px] font-medium text-[var(--accent-primary)] mt-0.5 leading-tight">
                 {chartCount} active
               </div>
-              <div className="num text-[9px] t-text-muted truncate">
+              <div className="font-mono text-[10px] text-[var(--text-muted)] truncate mt-0.5">
                 {chartTitles[0] || 'None registered'}
               </div>
             </div>
-            <div className="t-surface-alt px-2.5 py-2">
-              <div className="font-mono text-[9px] t-text-muted uppercase">WS Live Stream</div>
-              <div className="num text-xs font-semibold t-text mt-0.5 uppercase">
+            <div className="bg-[var(--bg-panel)] px-3 py-2">
+              <div className="font-mono text-[10px] tracking-[0.06em] text-[var(--text-muted)] uppercase">WS Live Stream</div>
+              <div className="num font-mono text-[15px] font-medium text-[var(--text-primary)] mt-0.5 leading-tight uppercase">
                 {state.liveStreamStatus}
               </div>
-              <div className="num text-[9px] t-text-muted">
-                Ticks rx: {state.liveTickCount}
+              <div className="num font-mono text-[10px] text-[var(--text-muted)] mt-0.5">
+                Ticks rx {state.liveTickCount}
               </div>
             </div>
           </div>
 
           {/* Active QuantStore Cache Key */}
-          <div className="border t-border t-surface-alt px-2.5 py-1.5 font-mono text-[10px] break-all">
-            <span className="t-text-muted">Active QuantStore Key: </span>
-            <span className="text-[var(--accent-amber)]">{state.quantContext?.cacheKey || 'uninitialized'}</span>
+          <div className="bg-[var(--bg-elevated)] px-3 py-1.5 font-mono text-[10px] break-all">
+            <span className="text-[var(--text-muted)] uppercase tracking-[0.05em]">QuantStore Key · </span>
+            <span className="text-[var(--accent-primary)]">{state.quantContext?.cacheKey || 'uninitialized'}</span>
           </div>
 
           {/* Two-column: Compute Timings + API X-Cache */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="border t-border">
-              <div className="px-2.5 py-1.5 border-b t-border t-surface-alt font-mono text-[10px] font-semibold t-text-secondary">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-px bg-[var(--bg-seam)]">
+            <div className="bg-[var(--bg-panel)]">
+              <div className="h-7 px-3 flex items-center border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
                 Client Quant Compute Timings
               </div>
-              <div className="p-2 flex flex-col gap-1 font-mono text-[10px]">
+              <div className="divide-y divide-[var(--border-subtle)] font-mono text-[10px]">
                 {clientDiag.quantTimings.length === 0 && (
-                  <span className="t-text-muted">No timings recorded yet.</span>
+                  <div className="px-3 py-2 text-[var(--text-muted)]">No timings recorded yet.</div>
                 )}
                 {clientDiag.quantTimings.map((t) => (
-                  <div key={t.name} className="flex items-center justify-between gap-2">
-                    <span className="truncate t-text-secondary">{t.name}</span>
-                    <span className="num shrink-0 t-text">
-                      {fmtNum(t.lastMs, 1)}ms <span className="t-text-muted">(max {fmtNum(t.maxMs, 1)}ms · {t.runs}×)</span>
+                  <div key={t.name} className="h-7 px-3 flex items-center justify-between gap-2 hover:bg-[var(--bg-hover)]">
+                    <span className="truncate text-[var(--text-secondary)]">{t.name}</span>
+                    <span className="num shrink-0 text-[var(--text-primary)]">
+                      {fmtNum(t.lastMs, 1)}ms <span className="text-[var(--text-muted)]">(max {fmtNum(t.maxMs, 1)}ms · {t.runs}×)</span>
                     </span>
                   </div>
                 ))}
               </div>
             </div>
 
-            <div className="border t-border">
-              <div className="px-2.5 py-1.5 border-b t-border t-surface-alt font-mono text-[10px] font-semibold t-text-secondary">
+            <div className="bg-[var(--bg-panel)]">
+              <div className="h-7 px-3 flex items-center border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
                 Recent API X-Cache Provenance
               </div>
-              <div className="p-2 flex flex-col gap-1 font-mono text-[10px]">
+              <div className="divide-y divide-[var(--border-subtle)] font-mono text-[10px]">
                 {clientDiag.apiCacheEvents.length === 0 && (
-                  <span className="t-text-muted">No API headers captured yet.</span>
+                  <div className="px-3 py-2 text-[var(--text-muted)]">No API headers captured yet.</div>
                 )}
                 {clientDiag.apiCacheEvents.map((ev) => (
-                  <div key={ev.route} className="flex items-center justify-between gap-2">
-                    <span className="truncate t-text-secondary">{ev.route}</span>
-                    <span className="num shrink-0 flex items-center gap-1.5">
-                      <span
-                        className={
-                          ev.status === 'HIT'
-                            ? 'text-[var(--accent-emerald)] font-semibold'
-                            : ev.status === 'MISS'
-                              ? 'text-[var(--accent-amber)] font-semibold'
-                              : 't-text-muted'
-                        }
+                  <div key={ev.route} className="h-7 px-3 flex items-center justify-between gap-2 hover:bg-[var(--bg-hover)]">
+                    <span className="truncate text-[var(--text-secondary)]">{ev.route}</span>
+                    <span className="num shrink-0 flex items-center gap-2">
+                      <StatusPill
+                        tone={ev.status === 'HIT' ? 'pass' : ev.status === 'MISS' ? 'warn' : 'neutral'}
                       >
                         {ev.status}
-                      </span>
-                      <span className="t-text-muted">{fmtNum(ev.durationMs, 0)}ms</span>
+                      </StatusPill>
+                      <span className="text-[var(--text-muted)] w-10 text-right">{fmtNum(ev.durationMs, 0)}ms</span>
                     </span>
                   </div>
                 ))}
@@ -270,20 +261,18 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ open, onClos
           </div>
 
           {/* 12-Workspace Data Readiness Checklist */}
-          <div className="border t-border">
-            <div className="px-2.5 py-1.5 border-b t-border t-surface-alt font-mono text-[10px] font-semibold t-text-secondary">
+          <div className="bg-[var(--bg-panel)]">
+            <div className="h-7 px-3 flex items-center border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--text-secondary)]">
               12-Workspace Data Readiness Matrix
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-px bg-[var(--border-hairline)]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-px bg-[var(--bg-seam)]">
               {readiness.map((item) => (
-                <div key={item.workspace} className="t-surface px-2.5 py-2 flex flex-col gap-1 min-w-0">
+                <div key={item.workspace} className="bg-[var(--bg-panel)] px-3 py-2 flex flex-col gap-1 min-w-0 hover:bg-[var(--bg-hover)] transition-colors">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] font-semibold t-text">{item.workspace}</span>
-                    <span className={`font-mono text-[9px] font-semibold px-1 py-0.5 border rounded-sm ${badgeClass(item.status)}`}>
-                      {item.status}
-                    </span>
+                    <span className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">{item.workspace}</span>
+                    <StatusPill tone={statusTone(item.status)}>{item.status}</StatusPill>
                   </div>
-                  <span className="text-[10px] t-text-muted truncate" title={item.reason}>
+                  <span className="font-mono text-[10px] text-[var(--text-muted)] truncate" title={item.reason}>
                     {item.reason}
                   </span>
                 </div>

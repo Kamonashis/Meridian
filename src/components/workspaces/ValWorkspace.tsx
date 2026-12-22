@@ -12,7 +12,17 @@ import {
 import { SyncedChart } from '../charts/SyncedChart';
 import { KpiStrip, Panel, ToggleChip } from '../terminal/Panel';
 import { EquationDrawer } from '../terminal/EquationDrawer';
-import { baseAxisStyle, baseTooltipStyle, fmtNum, fmtPct, getChartPalette } from '../../lib/format';
+import { SegmentedControl } from '../ui/SegmentedControl';
+import { StatusPill } from '../ui/StatusPill';
+import { fmtNum, fmtPct } from '../../lib/format';
+import {
+  TERMINAL_MONO_STACK,
+  TERMINAL_TOKENS,
+  buildTerminalTooltip,
+  getMinimalDataZoom,
+  getRightYAxisDefaults,
+  getTerminalXAxisDefaults,
+} from '../../lib/charts/terminal-theme';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
 
 interface ValWorkspaceProps {
@@ -30,9 +40,9 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
   const regimeFilter = useQuantStore((s) => s.regimeFilter);
   const seriesBasis = useQuantStore((s) => s.seriesBasis);
 
-  const p = getChartPalette(theme);
-  const axis = baseAxisStyle(theme);
-  const tooltip = baseTooltipStyle(theme);
+  const t = TERMINAL_TOKENS[theme];
+  const xDefaults = useMemo(() => getTerminalXAxisDefaults(theme), [theme]);
+  const yRight = useMemo(() => getRightYAxisDefaults(theme, 'right'), [theme]);
 
   const model = useMemo(() => {
     const bars = history.bars;
@@ -88,22 +98,29 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
     }
     return {
       animation: false,
-      legend: { type: 'scroll', top: 0, left: 8, right: 8, textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' } },
+      legend: { type: 'scroll', top: 2, left: 10, right: 56, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
       tooltip: {
-        ...tooltip,
         trigger: 'axis',
-        valueFormatter: (v: unknown) => (typeof v === 'number' ? fmtPct(v, 2) : '—'),
+        confine: true,
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        padding: 0,
+        extraCssText: 'box-shadow:none;',
+        formatter: buildTerminalTooltip(theme, (v) => {
+          if (Array.isArray(v)) return typeof v[1] === 'number' ? fmtPct(v[1], 2) : '—';
+          return typeof v === 'number' ? fmtPct(v, 2) : '—';
+        }),
       },
-      grid: { left: 56, right: 16, top: 32, bottom: 48 },
-      xAxis: { type: 'category', data: model.dates, ...axis },
+      grid: { left: 12, right: 56, top: 28, bottom: 44 },
+      xAxis: { type: 'category', data: model.dates, ...xDefaults },
       yAxis: {
         type: 'value',
-        ...axis,
-        axisLabel: { ...axis.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(1)}%` },
+        ...yRight,
+        axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(1)}%` },
       },
       dataZoom: [
         { type: 'inside', start: 0, end: 100 },
-        { type: 'slider', height: 15, bottom: 4, borderColor: p.border },
+        getMinimalDataZoom(theme, 0),
       ],
       series: [
         {
@@ -111,7 +128,11 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
           type: 'bar',
           data: model.rets.map((r) => ({
             value: Number.isFinite(r) ? r : 0,
-            itemStyle: { color: r >= 0 ? (theme === 'dark' ? 'rgba(16,185,129,0.42)' : 'rgba(4,120,87,0.42)') : (theme === 'dark' ? 'rgba(244,63,94,0.42)' : 'rgba(190,18,60,0.42)') },
+            itemStyle: {
+              color: r >= 0
+                ? (theme === 'dark' ? 'rgba(18,184,134,0.40)' : 'rgba(11,122,75,0.36)')
+                : (theme === 'dark' ? 'rgba(240,68,82,0.40)' : 'rgba(201,42,62,0.36)'),
+            },
           })),
         },
         {
@@ -119,46 +140,53 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
           type: 'line',
           data: bt?.varSeries ?? [],
           showSymbol: false,
-          lineStyle: { color: p.amber, width: 1.6 },
+          lineStyle: { color: t.accentPrimary, width: 1.55 },
         },
         {
           name: `${focusModel} ES`,
           type: 'line',
           data: bt?.esSeries ?? [],
           showSymbol: false,
-          lineStyle: { color: p.cyan, width: 1.2, type: 'dashed' },
+          lineStyle: { color: t.series[3], width: 1.2, type: 'dashed' },
         },
         {
           name: 'Breach',
           type: 'scatter',
           data: breaches,
           symbol: 'triangle',
-          symbolSize: 8,
-          itemStyle: { color: p.rose },
+          symbolSize: 7,
+          itemStyle: { color: t.neg },
         },
       ],
     };
-  }, [model, focusModel, p, axis, tooltip, theme]);
+  }, [model, focusModel, t, xDefaults, yRight, theme]);
 
   const omegaOption = useMemo<EChartsCoreOption>(() => ({
     animation: false,
     tooltip: {
-      ...tooltip,
       trigger: 'axis',
-      formatter: (params: { dataIndex: number }[]) => {
-        const idx = params[0]?.dataIndex ?? 0;
-        const th = model.omega.thresholdsAnn[idx];
-        const ov = model.omega.omegaValues[idx];
-        return `Threshold τ: ${(th * 100).toFixed(1)}% ann.<br/>Ω(τ): <b>${ov.toFixed(2)}</b>`;
-      },
+      confine: true,
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      padding: 0,
+      extraCssText: 'box-shadow:none;',
+      formatter: buildTerminalTooltip(
+        theme,
+        (v) => (typeof v === 'number' ? v.toFixed(2) : '—'),
+        (entries) => {
+          const idx = (entries[0] as { dataIndex?: number })?.dataIndex ?? 0;
+          const th = model.omega.thresholdsAnn[idx] ?? 0;
+          return `THRESHOLD τ = ${(th * 100).toFixed(1)}% ANN.`;
+        },
+      ),
     },
-    grid: { left: 50, right: 16, top: 20, bottom: 26 },
+    grid: { left: 12, right: 48, top: 18, bottom: 24 },
     xAxis: {
       type: 'category',
-      data: model.omega.thresholdsAnn.map((t) => `${(t * 100).toFixed(0)}%`),
-      ...axis,
+      data: model.omega.thresholdsAnn.map((th) => `${(th * 100).toFixed(0)}%`),
+      ...xDefaults,
     },
-    yAxis: { type: 'value', scale: true, ...axis, splitNumber: 4 },
+    yAxis: { type: 'value', scale: true, ...yRight, splitNumber: 4 },
     series: [
       {
         name: 'Omega Ω(τ)',
@@ -166,26 +194,22 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
         data: model.omega.omegaValues.map((v) => Number(v.toFixed(3))),
         showSymbol: false,
         smooth: true,
-        lineStyle: { color: p.emerald, width: 1.8 },
-        areaStyle: { color: theme === 'dark' ? 'rgba(16,185,129,0.16)' : 'rgba(4,120,87,0.14)' },
+        lineStyle: { color: t.pos, width: 1.65 },
+        areaStyle: { color: theme === 'dark' ? 'rgba(18,184,134,0.14)' : 'rgba(11,122,75,0.12)' },
         markLine: {
           silent: true,
           symbol: 'none',
-          lineStyle: { color: p.amber, type: 'dashed', width: 1 },
-          data: [{ yAxis: 1, label: { formatter: 'Ω = 1', color: p.amber, fontSize: 9, position: 'insideEndTop' } }],
+          lineStyle: { color: t.accentPrimary, type: 'dashed', width: 1 },
+          data: [{ yAxis: 1, label: { formatter: 'Ω = 1', color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK, position: 'insideEndTop' } }],
         },
       },
     ],
-  }), [model.omega, p, axis, tooltip, theme]);
+  }), [model.omega, t, xDefaults, yRight, theme]);
 
   const bestVol = [...model.horserace.rows].sort((a, b) => a.qlike - b.qlike)[0];
   const evtRow = model.varBacktests.find((r) => r.model === 'EVT-GPD');
-  const zoneColor = (z: 'GREEN' | 'YELLOW' | 'RED') =>
-    z === 'GREEN'
-      ? 'text-[var(--accent-emerald)] font-semibold'
-      : z === 'YELLOW'
-        ? 'text-[var(--accent-amber)] font-semibold'
-        : 'text-[var(--accent-rose)] font-semibold';
+  const zoneTone = (z: 'GREEN' | 'YELLOW' | 'RED') =>
+    z === 'GREEN' ? 'pass' : z === 'YELLOW' ? 'warn' : 'fail';
 
   const equations: EquationItem[] = [
     {
@@ -225,57 +249,51 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
         ]}
       />
 
-      <div className="p-2 flex flex-col gap-2">
+      <div className="flex flex-col gap-px bg-[var(--bg-seam)] border-t border-[var(--bg-seam)]">
         <Panel
           title="Out-of-Sample Rolling VaR Backtest Scorecard"
           subtitle={`Basis: ${model.basisLabel} · Regime: ${regimeFilter === 'ALL' ? 'ALL' : regimeFilter === 0 ? 'LOW VOL' : regimeFilter === 1 ? 'NORMAL' : 'STRESS'} · Click any model row to focus breach timeline`}
+          noPad
           actions={
             <>
-              <div className="flex items-center gap-0.5 border t-border rounded-sm p-0.5 t-surface-alt">
-                {([126, 250, 500] as const).map((w) => (
-                  <button
-                    key={w}
-                    type="button"
-                    onClick={() => setEstWindow(w)}
-                    className={`num px-1.5 py-0.5 text-[10px] rounded-sm cursor-pointer ${
-                      estWindow === w ? 'bg-[var(--accent-amber)] text-slate-950 font-semibold' : 't-text-muted hover:t-text'
-                    }`}
-                  >
-                    {w}d
-                  </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-0.5 border t-border rounded-sm p-0.5 t-surface-alt">
-                {([0.95, 0.99] as const).map((cl) => (
-                  <button
-                    key={cl}
-                    type="button"
-                    onClick={() => setConfidence(cl)}
-                    className={`num px-1.5 py-0.5 text-[10px] rounded-sm cursor-pointer ${
-                      confidence === cl ? 'bg-[var(--accent-rose)] text-white font-semibold' : 't-text-muted hover:t-text'
-                    }`}
-                  >
-                    {(cl * 100).toFixed(0)}%
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl<126 | 250 | 500>
+                size="xs"
+                value={estWindow}
+                onChange={setEstWindow}
+                ariaLabel="Estimation window"
+                options={[
+                  { value: 126, label: '126d' },
+                  { value: 250, label: '250d' },
+                  { value: 500, label: '500d' },
+                ]}
+              />
+              <SegmentedControl<0.95 | 0.99>
+                size="xs"
+                value={confidence}
+                onChange={setConfidence}
+                ariaLabel="VaR confidence level"
+                options={[
+                  { value: 0.95, label: '95%' },
+                  { value: 0.99, label: '99%' },
+                ]}
+              />
             </>
           }
         >
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-[11px] font-mono">
               <thead>
-                <tr className="border-b t-border t-surface-alt t-text-muted">
-                  <th className="px-2 py-1.5">Model</th>
-                  <th className="px-2 py-1.5 text-right">Hits / n</th>
-                  <th className="px-2 py-1.5 text-right">Rate</th>
-                  <th className="px-2 py-1.5 text-right">LR_POF (p)</th>
-                  <th className="px-2 py-1.5 text-right">LR_IND (p)</th>
-                  <th className="px-2 py-1.5 text-right">LR_CC (p)</th>
-                  <th className="px-2 py-1.5 text-center">Zone</th>
-                  <th className="px-2 py-1.5 text-right">Loss/ES</th>
-                  <th className="px-2 py-1.5 text-right">Acerbi Z₂</th>
-                  <th className="px-2 py-1.5 text-center">CC</th>
+                <tr className="h-7 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                  <th className="px-3 font-medium">Model</th>
+                  <th className="px-2 font-medium text-right">Hits / n</th>
+                  <th className="px-2 font-medium text-right">Rate</th>
+                  <th className="px-2 font-medium text-right">LR_POF (p)</th>
+                  <th className="px-2 font-medium text-right">LR_IND (p)</th>
+                  <th className="px-2 font-medium text-right">LR_CC (p)</th>
+                  <th className="px-2 font-medium text-center">Zone</th>
+                  <th className="px-2 font-medium text-right">Loss/ES</th>
+                  <th className="px-2 font-medium text-right">Acerbi Z₂</th>
+                  <th className="px-3 font-medium text-center">CC</th>
                 </tr>
               </thead>
               <tbody>
@@ -285,19 +303,21 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
                     <tr
                       key={r.model}
                       onClick={() => setFocusModel(r.model)}
-                      className={`border-b t-border last:border-b-0 cursor-pointer ${active ? 'bg-[var(--accent-amber-soft)]' : 'hover:bg-[var(--bg-hover)]'}`}
+                      className={`h-7 border-b border-[var(--border-subtle)] last:border-b-0 cursor-pointer transition-colors ${active ? 'bg-[var(--accent-primary-soft)]' : 'hover:bg-[var(--bg-hover)]'}`}
                     >
-                      <td className={`px-2 py-1.5 font-semibold whitespace-nowrap ${active ? 'text-[var(--accent-amber)]' : 't-text'}`}>{r.model}</td>
-                      <td className="num px-2 py-1.5 text-right t-text-secondary whitespace-nowrap">{r.breaches}/{r.nObs}</td>
-                      <td className="num px-2 py-1.5 text-right t-text whitespace-nowrap">{fmtPct(r.breachRate, 2)}</td>
-                      <td className="num px-2 py-1.5 text-right t-text-secondary whitespace-nowrap">{fmtNum(r.lrPOF, 2)} ({fmtNum(r.pPOF, 2)})</td>
-                      <td className="num px-2 py-1.5 text-right t-text-secondary whitespace-nowrap">{fmtNum(r.lrIND, 2)} ({fmtNum(r.pIND, 2)})</td>
-                      <td className="num px-2 py-1.5 text-right t-text-secondary whitespace-nowrap">{fmtNum(r.lrCC, 2)} ({fmtNum(r.pCC, 2)})</td>
-                      <td className={`px-2 py-1.5 text-center whitespace-nowrap ${zoneColor(r.baselZone)}`}>{r.baselZone}</td>
-                      <td className="num px-2 py-1.5 text-right t-text">{fmtNum(r.lossToESRatio, 2)}</td>
-                      <td className={`num px-2 py-1.5 text-right ${Math.abs(r.acerbiZ2) > 1.96 ? 'text-[var(--accent-rose)] font-semibold' : 't-text-secondary'}`}>{fmtNum(r.acerbiZ2, 2)}</td>
-                      <td className={`px-2 py-1.5 text-center font-semibold ${r.passCC ? 'text-[var(--accent-emerald)]' : 'text-[var(--accent-rose)]'}`}>
-                        {r.passCC ? 'PASS' : 'FAIL'}
+                      <td className={`px-3 font-semibold whitespace-nowrap ${active ? 'text-[var(--accent-primary)]' : 'text-[var(--text-primary)]'}`}>{r.model}</td>
+                      <td className="num px-2 text-right text-[var(--text-secondary)] whitespace-nowrap">{r.breaches}/{r.nObs}</td>
+                      <td className="num px-2 text-right text-[var(--text-primary)] whitespace-nowrap">{fmtPct(r.breachRate, 2)}</td>
+                      <td className="num px-2 text-right text-[var(--text-secondary)] whitespace-nowrap">{fmtNum(r.lrPOF, 2)} ({fmtNum(r.pPOF, 2)})</td>
+                      <td className="num px-2 text-right text-[var(--text-secondary)] whitespace-nowrap">{fmtNum(r.lrIND, 2)} ({fmtNum(r.pIND, 2)})</td>
+                      <td className="num px-2 text-right text-[var(--text-secondary)] whitespace-nowrap">{fmtNum(r.lrCC, 2)} ({fmtNum(r.pCC, 2)})</td>
+                      <td className="px-2 text-center whitespace-nowrap">
+                        <StatusPill tone={zoneTone(r.baselZone)}>{r.baselZone}</StatusPill>
+                      </td>
+                      <td className="num px-2 text-right text-[var(--text-primary)]">{fmtNum(r.lossToESRatio, 2)}</td>
+                      <td className={`num px-2 text-right ${Math.abs(r.acerbiZ2) > 1.96 ? 'text-[var(--neg)] font-semibold' : 'text-[var(--text-secondary)]'}`}>{fmtNum(r.acerbiZ2, 2)}</td>
+                      <td className="px-3 text-center whitespace-nowrap">
+                        <StatusPill tone={r.passCC ? 'pass' : 'fail'}>{r.passCC ? 'PASS' : 'FAIL'}</StatusPill>
                       </td>
                     </tr>
                   );
@@ -311,6 +331,7 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
         <Panel
           title={`VaR Breach Timeline — ${focusModel}`}
           subtitle="Synchronized to master time axis · rose triangles mark realized tail breaches"
+          noPad
           actions={
             <div className="flex flex-wrap items-center gap-1">
               {model.varBacktests.map((r) => (
@@ -321,57 +342,64 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
             </div>
           }
         >
-          <SyncedChart option={timelineOption} height={240} syncGroup="master-sync" testId="val-timeline-chart" />
+          <SyncedChart option={timelineOption} height={245} syncGroup="master-sync" testId="val-timeline-chart" />
         </Panel>
 
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-2">
-          <Panel title="Volatility Forecast Horserace (OOS)" subtitle="QLIKE, MSE & Mincer-Zarnowitz calibration">
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+          <Panel
+            title="Volatility Forecast Horserace (OOS)"
+            subtitle="QLIKE, MSE & Mincer-Zarnowitz calibration"
+            className="xl:col-span-6"
+            noPad
+          >
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-[11px] font-mono">
                 <thead>
-                  <tr className="border-b t-border t-surface-alt t-text-muted">
-                    <th className="px-2 py-1.5">Model</th>
-                    <th className="px-2 py-1.5 text-right">QLIKE ↓</th>
-                    <th className="px-2 py-1.5 text-right">MSE (×10⁶) ↓</th>
-                    <th className="px-2 py-1.5 text-right">MZ a</th>
-                    <th className="px-2 py-1.5 text-right">MZ b</th>
-                    <th className="px-2 py-1.5 text-right">MZ R²</th>
+                  <tr className="h-7 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                    <th className="px-3 font-medium">Model</th>
+                    <th className="px-2 font-medium text-right">QLIKE ↓</th>
+                    <th className="px-2 font-medium text-right">MSE (×10⁶) ↓</th>
+                    <th className="px-2 font-medium text-right">MZ a</th>
+                    <th className="px-2 font-medium text-right">MZ b</th>
+                    <th className="px-3 font-medium text-right">MZ R²</th>
                   </tr>
                 </thead>
                 <tbody>
                   {model.horserace.rows.map((r) => (
-                    <tr key={r.model} className="border-b t-border last:border-b-0 hover:bg-[var(--bg-hover)]">
-                      <td className="px-2 py-1.5 font-semibold t-text">{r.model}</td>
-                      <td className={`num px-2 py-1.5 text-right ${bestVol?.model === r.model ? 'text-[var(--accent-emerald)] font-bold' : 't-text'}`}>{fmtNum(r.qlike, 4)}</td>
-                      <td className="num px-2 py-1.5 text-right t-text-secondary">{fmtNum(r.mse * 1e6, 2)}</td>
-                      <td className="num px-2 py-1.5 text-right t-text-secondary">{r.mzIntercept.toExponential(1)}</td>
-                      <td className="num px-2 py-1.5 text-right t-text-secondary">{fmtNum(r.mzSlope, 2)}</td>
-                      <td className="num px-2 py-1.5 text-right text-[var(--accent-cyan)]">{fmtNum(r.mzRSquared, 3)}</td>
+                    <tr key={r.model} className="h-7 border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)]">
+                      <td className="px-3 font-medium text-[var(--text-primary)]">{r.model}</td>
+                      <td className={`num px-2 text-right ${bestVol?.model === r.model ? 'text-[var(--pos)] font-semibold' : 'text-[var(--text-primary)]'}`}>{fmtNum(r.qlike, 4)}</td>
+                      <td className="num px-2 text-right text-[var(--text-secondary)]">{fmtNum(r.mse * 1e6, 2)}</td>
+                      <td className="num px-2 text-right text-[var(--text-secondary)]">{r.mzIntercept.toExponential(1)}</td>
+                      <td className="num px-2 text-right text-[var(--text-secondary)]">{fmtNum(r.mzSlope, 2)}</td>
+                      <td className="num px-3 text-right text-[var(--series-4)]">{fmtNum(r.mzRSquared, 3)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            <div className="border-t t-border mt-2 pt-2">
-              <div className="px-2 pb-1 text-[10px] font-mono t-text-muted uppercase">Diebold-Mariano HAC Pairwise Tests (QLIKE Loss Differential)</div>
+            <div className="border-t border-[var(--border-subtle)]">
+              <div className="h-7 px-3 flex items-center bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[10px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                Diebold-Mariano HAC Pairwise Tests (QLIKE Loss Differential)
+              </div>
               <table className="w-full text-left border-collapse text-[11px] font-mono">
                 <thead>
-                  <tr className="border-b t-border t-surface-alt t-text-muted">
-                    <th className="px-2 py-1">Pair</th>
-                    <th className="px-2 py-1 text-right">DM Stat</th>
-                    <th className="px-2 py-1 text-right">p-Value</th>
-                    <th className="px-2 py-1 text-right">Lower Loss</th>
+                  <tr className="h-7 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                    <th className="px-3 font-medium">Pair</th>
+                    <th className="px-2 font-medium text-right">DM Stat</th>
+                    <th className="px-2 font-medium text-right">p-Value</th>
+                    <th className="px-3 font-medium text-right">Lower Loss</th>
                   </tr>
                 </thead>
                 <tbody>
                   {model.horserace.dmTests.map((dm) => (
-                    <tr key={`${dm.modelA}-${dm.modelB}`} className="border-b t-border last:border-b-0">
-                      <td className="px-2 py-1 t-text-secondary">{dm.modelA} vs {dm.modelB}</td>
-                      <td className="num px-2 py-1 text-right t-text">{fmtNum(dm.dmStat, 2)}</td>
-                      <td className={`num px-2 py-1 text-right ${dm.pValue < 0.05 ? 'text-[var(--accent-amber)] font-semibold' : 't-text-muted'}`}>
+                    <tr key={`${dm.modelA}-${dm.modelB}`} className="h-7 border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)]">
+                      <td className="px-3 text-[var(--text-secondary)]">{dm.modelA} vs {dm.modelB}</td>
+                      <td className="num px-2 text-right text-[var(--text-primary)]">{fmtNum(dm.dmStat, 2)}</td>
+                      <td className={`num px-2 text-right ${dm.pValue < 0.05 ? 'text-[var(--accent-primary)] font-semibold' : 'text-[var(--text-muted)]'}`}>
                         {dm.pValue < 0.001 ? '<0.001' : fmtNum(dm.pValue, 3)}
                       </td>
-                      <td className="px-2 py-1 text-right font-semibold text-[var(--accent-emerald)]">{dm.betterModel}</td>
+                      <td className="px-3 text-right font-semibold text-[var(--pos)]">{dm.betterModel}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -379,40 +407,47 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
             </div>
           </Panel>
 
-          <Panel title="Dual Unit-Root Matrix (ADF + KPSS)" subtitle="Joint stationarity verdict across log price, returns & GARCH vol">
-            <div className="overflow-x-auto mb-2">
+          <Panel
+            title="Dual Unit-Root Matrix (ADF + KPSS)"
+            subtitle="Joint stationarity verdict across log price, returns & GARCH vol"
+            className="xl:col-span-6"
+            noPad
+          >
+            <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-[11px] font-mono">
                 <thead>
-                  <tr className="border-b t-border t-surface-alt t-text-muted">
-                    <th className="px-2 py-1.5">Series</th>
-                    <th className="px-2 py-1.5 text-right">ADF t</th>
-                    <th className="px-2 py-1.5 text-right">KPSS (L)</th>
-                    <th className="px-2 py-1.5 text-right">KPSS (T)</th>
-                    <th className="px-2 py-1.5 text-right">Verdict</th>
+                  <tr className="h-7 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                    <th className="px-3 font-medium">Series</th>
+                    <th className="px-2 font-medium text-right">ADF t</th>
+                    <th className="px-2 font-medium text-right">KPSS (L)</th>
+                    <th className="px-2 font-medium text-right">KPSS (T)</th>
+                    <th className="px-3 font-medium text-right">Verdict</th>
                   </tr>
                 </thead>
                 <tbody>
                   {model.unitRoot.map((u) => (
-                    <tr key={u.seriesName} className="border-b t-border last:border-b-0">
-                      <td className="px-2 py-1.5 font-semibold t-text whitespace-nowrap">{u.seriesName}</td>
-                      <td className={`num px-2 py-1.5 text-right ${u.adfStationary ? 'text-[var(--accent-emerald)]' : 'text-[var(--accent-amber)]'}`}>
+                    <tr key={u.seriesName} className="h-7 border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)]">
+                      <td className="px-3 font-medium text-[var(--text-primary)] whitespace-nowrap">{u.seriesName}</td>
+                      <td className={`num px-2 text-right ${u.adfStationary ? 'text-[var(--pos)]' : 'text-[var(--accent-primary)]'}`}>
                         {fmtNum(u.adfStat, 2)}
                       </td>
-                      <td className={`num px-2 py-1.5 text-right ${u.kpssLevelStationary ? 'text-[var(--accent-emerald)]' : 'text-[var(--accent-rose)]'}`}>
+                      <td className={`num px-2 text-right ${u.kpssLevelStationary ? 'text-[var(--pos)]' : 'text-[var(--neg)]'}`}>
                         {fmtNum(u.kpssLevelStat, 2)}
                       </td>
-                      <td className={`num px-2 py-1.5 text-right ${u.kpssTrendStationary ? 'text-[var(--accent-emerald)]' : 'text-[var(--accent-rose)]'}`}>
+                      <td className={`num px-2 text-right ${u.kpssTrendStationary ? 'text-[var(--pos)]' : 'text-[var(--neg)]'}`}>
                         {fmtNum(u.kpssTrendStat, 2)}
                       </td>
-                      <td className="px-2 py-1.5 text-right text-[10px] t-text-secondary whitespace-nowrap">{u.verdict}</td>
+                      <td className="px-3 text-right text-[10px] text-[var(--text-secondary)] whitespace-nowrap">{u.verdict}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-            <div className="border-t t-border pt-2">
-              <div className="px-2 pb-1 text-[10px] font-mono t-text-muted uppercase">Empirical Omega Ratio Curve Ω(τ)</div>
-              <SyncedChart option={omegaOption} height={175} testId="val-omega-chart" />
+            <div className="border-t border-[var(--border-subtle)]">
+              <div className="h-7 px-3 flex items-center bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[10px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                Empirical Omega Ratio Curve Ω(τ)
+              </div>
+              <SyncedChart option={omegaOption} height={180} testId="val-omega-chart" />
             </div>
           </Panel>
         </div>

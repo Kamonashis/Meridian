@@ -3,28 +3,18 @@ import { useShallow } from 'zustand/react/shallow';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
 import type { RegimeFilter } from '../../lib/quant/types';
 import { fmtNum, fmtPct } from '../../lib/format';
+import { StatusPill } from '../ui/StatusPill';
 
-const REGIME_LABELS: Record<0 | 1 | 2, { short: string; colorClass: string; activeBg: string }> = {
-  0: {
-    short: 'LOW VOL',
-    colorClass: 'text-[var(--accent-emerald)]',
-    activeBg: 'bg-[var(--accent-emerald)] text-slate-950 border-[var(--accent-emerald)] font-semibold',
-  },
-  1: {
-    short: 'NORMAL',
-    colorClass: 'text-[var(--accent-cyan)]',
-    activeBg: 'bg-[var(--accent-cyan)] text-slate-950 border-[var(--accent-cyan)] font-semibold',
-  },
-  2: {
-    short: 'STRESS',
-    colorClass: 'text-[var(--accent-rose)]',
-    activeBg: 'bg-[var(--accent-rose)] text-white border-[var(--accent-rose)] font-semibold',
-  },
+const REGIME_META: Record<0 | 1 | 2, { short: string; textClass: string; dotColor: string }> = {
+  0: { short: 'LOW VOL', textClass: 'text-[var(--pos)]', dotColor: 'var(--pos)' },
+  1: { short: 'NORMAL', textClass: 'text-[var(--series-4)]', dotColor: 'var(--series-4)' },
+  2: { short: 'STRESS', textClass: 'text-[var(--neg)]', dotColor: 'var(--neg)' },
 };
 
 export const ConditioningRibbon: React.FC = () => {
   const {
     ctx,
+    provenance,
     regimeFilter,
     setRegimeFilter,
     seriesBasis,
@@ -35,6 +25,7 @@ export const ConditioningRibbon: React.FC = () => {
   } = useQuantStore(
     useShallow((s) => ({
       ctx: s.quantContext,
+      provenance: s.history?.provenance ?? 'LIVE',
       regimeFilter: s.regimeFilter,
       setRegimeFilter: s.setRegimeFilter,
       seriesBasis: s.seriesBasis,
@@ -50,47 +41,27 @@ export const ConditioningRibbon: React.FC = () => {
   const opt = ctx?.optionsTelemetry ?? null;
   const latestRegime = ctx?.latestRegime ?? null;
 
-  const pct = (n: number) => (total > 0 ? `${Math.round((n / total) * 100)}%` : '—');
-
-  const regimeButtons: { id: RegimeFilter; label: string; countText: string; activeClass: string }[] = [
-    {
-      id: 'ALL',
-      label: 'ALL',
-      countText: total > 0 ? `${total}` : '—',
-      activeClass: 'bg-[var(--accent-amber)] text-slate-950 border-[var(--accent-amber)] font-semibold',
-    },
-    {
-      id: 0,
-      label: 'LOW VOL',
-      countText: `${counts[0]}, ${pct(counts[0])}`,
-      activeClass: REGIME_LABELS[0].activeBg,
-    },
-    {
-      id: 1,
-      label: 'NORMAL',
-      countText: `${counts[1]}, ${pct(counts[1])}`,
-      activeClass: REGIME_LABELS[1].activeBg,
-    },
-    {
-      id: 2,
-      label: 'STRESS',
-      countText: `${counts[2]}, ${pct(counts[2])}`,
-      activeClass: REGIME_LABELS[2].activeBg,
-    },
+  const regimeButtons: { id: RegimeFilter; label: string; count: number | null; dotColor?: string }[] = [
+    { id: 'ALL', label: 'ALL', count: total > 0 ? total : null },
+    { id: 0, label: 'LOW VOL', count: total > 0 ? counts[0] : null, dotColor: REGIME_META[0].dotColor },
+    { id: 1, label: 'NORMAL', count: total > 0 ? counts[1] : null, dotColor: REGIME_META[1].dotColor },
+    { id: 2, label: 'STRESS', count: total > 0 ? counts[2] : null, dotColor: REGIME_META[2].dotColor },
   ];
+
+  const provVariant = provenance === 'LIVE' ? 'live' : provenance === 'CACHED' ? 'cached' : 'proxy';
 
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b t-border t-surface-alt px-2.5 py-1.5 text-[10px]"
+      className="min-h-[30px] md:h-[30px] flex flex-wrap md:flex-nowrap items-center justify-between gap-x-3 gap-y-1 px-3 py-1 md:py-0 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
       role="region"
       aria-label="Global regime and factor conditioning ribbon"
     >
-      {/* Left: Regime Filter Pills + Basis Switch */}
-      <div className="flex flex-wrap items-center gap-2 min-w-0">
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Volatility regime filter">
-          <span className="font-mono uppercase tracking-wider t-text-muted mr-0.5 hidden sm:inline shrink-0">
-            Regime
-          </span>
+      {/* Left: Regime Filter + Basis Switch + Tape GEX */}
+      <div className="flex flex-wrap md:flex-nowrap items-center gap-2 min-w-0">
+        <span className="text-[10px] font-medium uppercase tracking-[0.07em] text-[var(--text-muted)] shrink-0 hidden sm:inline">
+          Regime
+        </span>
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar" role="group" aria-label="Volatility regime filter">
           {regimeButtons.map((btn) => {
             const active = regimeFilter === btn.id;
             return (
@@ -99,89 +70,100 @@ export const ConditioningRibbon: React.FC = () => {
                 type="button"
                 aria-pressed={active}
                 onClick={() => setRegimeFilter(btn.id)}
-                className={`num whitespace-nowrap shrink-0 rounded-sm border px-1.5 py-0.5 transition-colors cursor-pointer ${
+                className={`h-5 inline-flex items-center gap-1 px-1.5 rounded-[2px] border font-mono text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer ${
                   active
-                    ? btn.activeClass
-                    : 't-border t-surface t-text-secondary hover:t-text'
+                    ? 'bg-[var(--bg-active)] border-[var(--border-strong)] text-[var(--text-primary)]'
+                    : 'bg-transparent border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]'
                 }`}
               >
-                {btn.label} <span className="opacity-85">({btn.countText})</span>
+                {btn.dotColor && (
+                  <span
+                    className="inline-block h-[5px] w-[5px] rounded-full shrink-0"
+                    style={{ backgroundColor: btn.dotColor }}
+                    aria-hidden="true"
+                  />
+                )}
+                <span>{btn.label}</span>
+                {btn.count !== null && (
+                  <span className="tabular-nums text-[var(--text-muted)]">{btn.count}</span>
+                )}
               </button>
             );
           })}
         </div>
 
-        <span className="hidden md:inline h-3.5 w-px bg-[var(--border-hairline)] shrink-0" aria-hidden="true" />
+        <span className="hidden md:inline-block h-3.5 w-px bg-[var(--border-subtle)] shrink-0" aria-hidden="true" />
 
-        <div className="flex items-center gap-0.5 rounded-sm border t-border t-surface p-0.5 shrink-0" role="group" aria-label="Return series basis">
+        {/* RAW | RESID Segmented Switch */}
+        <div
+          className="inline-flex items-center h-5 p-[1px] rounded-[2px] bg-[var(--bg-control)] border border-[var(--border-subtle)] shrink-0"
+          role="group"
+          aria-label="Return series basis"
+        >
           <button
             type="button"
             aria-pressed={seriesBasis === 'RAW'}
             onClick={() => setSeriesBasis('RAW')}
-            className={`num rounded-sm px-1.5 py-0.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`h-full px-1.5 rounded-[1px] font-mono text-[10px] font-medium whitespace-nowrap cursor-pointer transition-colors duration-150 ${
               seriesBasis === 'RAW'
-                ? 'bg-[var(--accent-amber)] text-slate-950 font-semibold'
-                : 't-text-secondary hover:t-text'
+                ? 'bg-[var(--bg-panel)] text-[var(--text-primary)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
-            RAW RETURNS
+            RAW
           </button>
           <button
             type="button"
             aria-pressed={seriesBasis === 'RESIDUAL'}
             onClick={() => setSeriesBasis('RESIDUAL')}
             title={ctx?.hasBenchmark ? `OLS market-neutral residual vs ${ctx.benchmarkSymbol}` : 'Benchmark history loading'}
-            className={`num rounded-sm px-1.5 py-0.5 transition-colors cursor-pointer whitespace-nowrap ${
+            className={`h-full px-1.5 rounded-[1px] font-mono text-[10px] font-medium whitespace-nowrap cursor-pointer transition-colors duration-150 ${
               seriesBasis === 'RESIDUAL'
-                ? 'bg-[var(--accent-cyan)] text-slate-950 font-semibold'
-                : 't-text-secondary hover:t-text'
+                ? 'bg-[var(--bg-panel)] text-[var(--series-4)]'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
-            FACTOR-NEUTRAL
+            RESID
           </button>
         </div>
 
         {workspace === 'TAPE' && opt && (opt.zeroGammaFlip || opt.callWall || opt.putWall) && (
-          <button
-            type="button"
-            aria-pressed={showOptionsLevelsOnTape}
-            onClick={() => setShowOptionsLevelsOnTape(!showOptionsLevelsOnTape)}
-            className={`num rounded-sm border px-1.5 py-0.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              showOptionsLevelsOnTape
-                ? 'border-[var(--accent-cyan)] bg-[var(--accent-cyan)]/15 text-[var(--accent-cyan)] font-medium'
-                : 't-border t-surface t-text-muted hover:t-text'
-            }`}
-          >
-            GEX Levels
-          </button>
+          <>
+            <span className="hidden md:inline-block h-3.5 w-px bg-[var(--border-subtle)] shrink-0" aria-hidden="true" />
+            <button
+              type="button"
+              aria-pressed={showOptionsLevelsOnTape}
+              onClick={() => setShowOptionsLevelsOnTape(!showOptionsLevelsOnTape)}
+              className={`h-5 px-1.5 rounded-[2px] border font-mono text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer ${
+                showOptionsLevelsOnTape
+                  ? 'border-[var(--series-4)]/50 bg-[var(--accent-cyan-soft)] text-[var(--series-4)]'
+                  : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              TAPE GEX
+            </button>
+          </>
         )}
       </div>
 
-      {/* Right: Unboxed Telemetry Readouts (dot-separated, zero pills) */}
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[10px] t-text-secondary min-w-0">
-        <span>
-          <span className="t-text-muted">STATE </span>
-          <span className={`font-semibold ${latestRegime !== null ? REGIME_LABELS[latestRegime].colorClass : 't-text-muted'}`}>
-            {latestRegime !== null ? REGIME_LABELS[latestRegime].short : '—'}
+      {/* Right: Compact Live Telemetry Strip */}
+      <div className="flex items-center gap-2.5 font-mono text-[11px] tabular-nums shrink-0 min-w-0 ml-auto">
+        <span className="whitespace-nowrap">
+          <span className="text-[10px] text-[var(--text-muted)] mr-1">STATE</span>
+          <span className={`font-medium ${latestRegime !== null ? REGIME_META[latestRegime].textClass : 'text-[var(--text-muted)]'}`}>
+            {latestRegime !== null ? REGIME_META[latestRegime].short : '—'}
           </span>
         </span>
-        <span className="t-text-muted" aria-hidden="true">·</span>
-        <span>
-          <span className="t-text-muted">β({ctx?.benchmarkSymbol ?? '^GSPC'}) </span>
-          <span className="num font-semibold t-text">
-            {ctx?.latestBeta !== null && ctx?.latestBeta !== undefined ? fmtNum(ctx.latestBeta, 2) : '—'}
-          </span>
-        </span>
-        <span className="t-text-muted" aria-hidden="true">·</span>
-        <span>
-          <span className="t-text-muted">VRP </span>
+        <span className="h-3 w-px bg-[var(--border-subtle)] hidden sm:inline-block" aria-hidden="true" />
+        <span className="whitespace-nowrap hidden sm:inline">
+          <span className="text-[10px] text-[var(--text-muted)] mr-1">VRP</span>
           <span
-            className={`num font-semibold ${
+            className={`font-medium ${
               opt?.vrpVolPts === null || opt?.vrpVolPts === undefined
-                ? 't-text-muted'
+                ? 'text-[var(--text-muted)]'
                 : opt.vrpVolPts >= 0
-                  ? 'text-[var(--accent-emerald)]'
-                  : 'text-[var(--accent-rose)]'
+                  ? 'text-[var(--pos)]'
+                  : 'text-[var(--neg)]'
             }`}
           >
             {opt?.vrpVolPts !== null && opt?.vrpVolPts !== undefined
@@ -189,21 +171,22 @@ export const ConditioningRibbon: React.FC = () => {
               : '—'}
           </span>
         </span>
-        {opt?.zeroGammaFlip !== null && opt?.zeroGammaFlip !== undefined && (
-          <>
-            <span className="t-text-muted" aria-hidden="true">·</span>
-            <span>
-              <span className="t-text-muted">γ-FLIP </span>
-              <span
-                className={`num font-semibold ${
-                  (opt.distToFlipPct ?? 0) >= 0 ? 'text-[var(--accent-emerald)]' : 'text-[var(--accent-rose)]'
-                }`}
-              >
-                {opt.distToFlipPct !== null ? fmtPct(opt.distToFlipPct, 1, true) : '—'}
-              </span>
-            </span>
-          </>
-        )}
+        <span className="h-3 w-px bg-[var(--border-subtle)] hidden lg:inline-block" aria-hidden="true" />
+        <span className="whitespace-nowrap hidden lg:inline">
+          <span className="text-[10px] text-[var(--text-muted)] mr-1">0-GAMMA</span>
+          <span
+            className={`font-medium ${
+              opt?.distToFlipPct === null || opt?.distToFlipPct === undefined
+                ? 'text-[var(--text-muted)]'
+                : opt.distToFlipPct >= 0
+                  ? 'text-[var(--pos)]'
+                  : 'text-[var(--neg)]'
+            }`}
+          >
+            {opt?.distToFlipPct !== null && opt?.distToFlipPct !== undefined ? fmtPct(opt.distToFlipPct, 1, true) : '—'}
+          </span>
+        </span>
+        <StatusPill variant={provVariant}>{provenance}</StatusPill>
       </div>
     </div>
   );

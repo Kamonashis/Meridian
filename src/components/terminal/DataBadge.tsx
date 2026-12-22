@@ -13,14 +13,14 @@ interface DataBadgeProps {
 export const DataBadge: React.FC<DataBadgeProps> = ({ status, detail }) => {
   const color =
     status === 'LIVE'
-      ? 'text-emerald-700 dark:text-emerald-400'
+      ? 'text-[var(--pos)]'
       : status === 'CACHED'
-        ? 'text-cyan-700 dark:text-cyan-400'
-        : 'text-amber-700 dark:text-amber-400';
+        ? 'text-[var(--series-4)]'
+        : 'text-[var(--warn)]';
 
   return (
     <span
-      className={`font-mono text-[10px] font-semibold tracking-wider whitespace-nowrap shrink-0 ${color}`}
+      className={`font-mono text-[10px] font-medium uppercase tracking-[0.06em] whitespace-nowrap shrink-0 ${color}`}
       title={detail || `Data provenance: ${status}`}
     >
       {status}

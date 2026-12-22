@@ -18,6 +18,7 @@ import {
   VALID_WORKSPACES,
   isValidPortfolioPosition,
 } from './csv-export';
+import type { UniverseId } from '../data/universes';
 
 export const MAX_SNAPSHOT_URL_LENGTH = 2000;
 
@@ -30,6 +31,17 @@ export interface CompressedSnapshotPayload {
   cid?: string;
   cw?: [string, string];
   book?: PortfolioPosition[];
+  p2?: string;
+  pb?: 'log' | 'level';
+  kd?: number;
+  pe?: 'kalman' | 'rolling_ols';
+  ab?: string[];
+  al?: 'single' | 'average' | 'ward';
+  at?: 'constant_corr' | 'scaled_identity';
+  ac?: number;
+  ch?: 1 | 2 | 5;
+  sid?: string;
+  su?: UniverseId;
 }
 
 export interface DecodedSnapshot {
@@ -47,6 +59,21 @@ export interface DecodedSnapshot {
   activeCrisisId?: string;
   customCrisisWindow?: { start: string; end: string };
   portfolioPositions?: PortfolioPosition[];
+  pairsLeg2?: string;
+  pairsBasis?: 'log' | 'level';
+  pairsKalmanDelta?: number;
+  pairsEngine?: 'kalman' | 'rolling_ols';
+  allocBasket?: string[];
+  allocConfig?: {
+    linkage?: 'single' | 'average' | 'ward';
+    shrinkageTarget?: 'constant_corr' | 'scaled_identity';
+    maxWeightCap?: number;
+  };
+  creditConfig?: {
+    horizonYears?: 1 | 2 | 5;
+  };
+  activeScriptId?: string;
+  scanUniverse?: UniverseId;
   hasParams: boolean;
   warning: string | null;
 }
@@ -97,6 +124,27 @@ export function encodeSnapshotUrl(
       payload.book = state.portfolioPositions.slice(0, 25);
     }
   }
+  if (state.workspace === 'PAIRS') {
+    payload.p2 = state.pairsLeg2;
+    if (state.pairsBasis !== 'log') payload.pb = state.pairsBasis;
+    if (state.pairsKalmanDelta !== 1e-4) payload.kd = state.pairsKalmanDelta;
+    if (state.pairsEngine !== 'kalman') payload.pe = state.pairsEngine;
+  }
+  if (state.workspace === 'ALLOC') {
+    if (state.allocBasket.length >= 3) payload.ab = state.allocBasket.slice(0, 15);
+    if (state.allocConfig.linkage !== 'single') payload.al = state.allocConfig.linkage;
+    if (state.allocConfig.shrinkageTarget !== 'constant_corr') payload.at = state.allocConfig.shrinkageTarget;
+    if (state.allocConfig.maxWeightCap !== 0.4) payload.ac = Number(state.allocConfig.maxWeightCap.toFixed(2));
+  }
+  if (state.workspace === 'CREDIT') {
+    if (state.creditConfig.horizonYears !== 1) payload.ch = state.creditConfig.horizonYears;
+  }
+  if (state.workspace === 'SCRIPT' && state.activeScriptId) {
+    payload.sid = state.activeScriptId.slice(0, 64);
+  }
+  if (state.workspace === 'SCAN' && state.scanUniverse) {
+    payload.su = state.scanUniverse;
+  }
 
   const droppedFields: string[] = [];
   const buildUrl = (pl: CompressedSnapshotPayload): { url: string; qs: string } => {
@@ -117,6 +165,8 @@ export function encodeSnapshotUrl(
   const shedOrder: { key: keyof CompressedSnapshotPayload; label: string }[] = [
     { key: 'peers', label: 'XASSET peers' },
     { key: 'fp', label: 'FACTOR peers' },
+    { key: 'kd', label: 'Kalman delta' },
+    { key: 'ab', label: 'ALLOC basket' },
     { key: 'book', label: 'STRESS portfolio book' },
     { key: 'cw', label: 'custom crisis dates' },
     { key: 'cid', label: 'crisis preset' },
@@ -259,6 +309,54 @@ export function decodeSnapshotFromSearch(search: string): DecodedSnapshot {
       if (Array.isArray(obj.book)) {
         const validBook = obj.book.filter(isValidPortfolioPosition).slice(0, 30);
         if (validBook.length > 0) out.portfolioPositions = validBook;
+      }
+      if (typeof obj.p2 === 'string' && SYMBOL_SAFE_RE.test(obj.p2.trim().toUpperCase())) {
+        out.pairsLeg2 = obj.p2.trim().toUpperCase();
+      }
+      if (obj.pb === 'log' || obj.pb === 'level') {
+        out.pairsBasis = obj.pb;
+      }
+      if (typeof obj.kd === 'number' && Number.isFinite(obj.kd) && obj.kd > 0 && obj.kd <= 0.05) {
+        out.pairsKalmanDelta = obj.kd;
+      }
+      if (obj.pe === 'kalman' || obj.pe === 'rolling_ols') {
+        out.pairsEngine = obj.pe;
+      }
+      if (Array.isArray(obj.ab)) {
+        const cleaned = Array.from(
+          new Set(
+            obj.ab
+              .filter((s): s is string => typeof s === 'string' && SYMBOL_SAFE_RE.test(s.trim().toUpperCase()))
+              .map((s) => s.trim().toUpperCase()),
+          ),
+        ).slice(0, 15);
+        if (cleaned.length >= 3) out.allocBasket = cleaned;
+      }
+      if (
+        obj.al === 'single' || obj.al === 'average' || obj.al === 'ward' ||
+        obj.at === 'constant_corr' || obj.at === 'scaled_identity' ||
+        (typeof obj.ac === 'number' && Number.isFinite(obj.ac) && obj.ac >= 0.15 && obj.ac <= 1.0)
+      ) {
+        out.allocConfig = {};
+        if (obj.al === 'single' || obj.al === 'average' || obj.al === 'ward') out.allocConfig.linkage = obj.al;
+        if (obj.at === 'constant_corr' || obj.at === 'scaled_identity') out.allocConfig.shrinkageTarget = obj.at;
+        if (typeof obj.ac === 'number' && Number.isFinite(obj.ac) && obj.ac >= 0.15 && obj.ac <= 1.0) {
+          out.allocConfig.maxWeightCap = obj.ac;
+        }
+      }
+      if (obj.ch === 1 || obj.ch === 2 || obj.ch === 5) {
+        out.creditConfig = { horizonYears: obj.ch };
+      }
+      if (typeof obj.sid === 'string' && obj.sid.length > 0 && obj.sid.length <= 80) {
+        out.activeScriptId = obj.sid;
+      }
+      if (
+        obj.su === 'NIFTY50' ||
+        obj.su === 'NASDAQ100' ||
+        obj.su === 'SP500_SECTORS' ||
+        obj.su === 'CUSTOM'
+      ) {
+        out.scanUniverse = obj.su;
       }
     } catch {
       warnings.push('Snapshot payload was invalid or truncated; loaded readable URL parameters only.');

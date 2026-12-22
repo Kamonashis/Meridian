@@ -8,6 +8,7 @@ import { renderOptionToDataUrl } from '../../providers/ChartRegistryProvider';
 import { computeVaRComparison, fitGPD } from '../quant/evt';
 import { runVaRBacktest, runVolatilityHorserace } from '../quant/validation';
 import { evaluatePortfolioShock } from '../quant/stress';
+import { computeBlotterStats, computeTradeExcursion } from '../quant/blotter';
 import { fmtCompact, fmtNum, fmtPct, fmtPrice } from '../format';
 
 interface PdfPalette {
@@ -618,6 +619,72 @@ export function exportExecutiveDossierPdf(
       ],
       ...tableStyles(p),
     });
+  }
+
+  // ───────────────────── OPTIONAL PAGE 5: Analyst Commentary & Trade Blotter Summary ─────────────────────
+  if (state.pinnedCopilotMemo || state.blotterTrades.length > 0) {
+    doc.addPage();
+    paintBackground(doc, p);
+    y = drawHeaderBanner(
+      doc,
+      p,
+      'Analyst Commentary & Trade Blotter Summary',
+      `${state.blotterTrades.length} Journal Trades${state.pinnedCopilotMemo ? ` · Pinned ${state.pinnedCopilotMemo.symbol} Memo` : ''}`,
+      'PAGE 5 · MEMO & BLOTTER',
+    );
+
+    if (state.pinnedCopilotMemo) {
+      y = drawSectionHeading(
+        doc,
+        p,
+        y,
+        `Pinned Co-Pilot Analyst Memo (${state.pinnedCopilotMemo.symbol} · ${state.pinnedCopilotMemo.workspace})`,
+      );
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.2);
+      doc.setTextColor(p.text[0], p.text[1], p.text[2]);
+      const wrapped = doc.splitTextToSize(state.pinnedCopilotMemo.content.slice(0, 2600), w - 24);
+      doc.text(wrapped, 12, y + 2);
+      y += Math.min(120, wrapped.length * 3.8 + 8);
+    }
+
+    if (state.blotterTrades.length > 0) {
+      const enriched = state.blotterTrades.map((t) => computeTradeExcursion(t));
+      const bStats = computeBlotterStats(enriched);
+      y = drawSectionHeading(doc, p, y, 'Trade Blotter Performance Summary');
+      autoTable(doc, {
+        startY: y,
+        head: [['Total Trades', 'Open / Closed', 'Net P&L', 'Win Rate', 'Profit Factor', 'Expectancy (R)', 'Emp. Kelly']],
+        body: [[
+          String(bStats.totalTrades),
+          `${bStats.openCount} / ${bStats.closedCount}`,
+          `$${bStats.netPnl.toFixed(0)}`,
+          bStats.winRate !== null ? fmtPct(bStats.winRate, 1) : '—',
+          bStats.profitFactor !== null ? fmtNum(bStats.profitFactor, 2) : '—',
+          bStats.expectancyR !== null ? `${bStats.expectancyR >= 0 ? '+' : ''}${fmtNum(bStats.expectancyR, 2)}R` : '—',
+          bStats.empiricalKelly !== null ? fmtPct(bStats.empiricalKelly, 1) : '—',
+        ]],
+        ...tableStyles(p),
+      });
+      y = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y + 24) + 5;
+
+      autoTable(doc, {
+        startY: y,
+        head: [['Symbol', 'Side', 'Status', 'Entry', 'Net P&L', 'R', 'MAE%', 'MFE%', 'Entry Regime']],
+        body: enriched.slice(0, 12).map((e) => [
+          e.trade.symbol,
+          e.trade.direction,
+          e.trade.status,
+          `${e.trade.entryDate} @ ${fmtNum(e.trade.entryPrice, 2)}`,
+          `$${e.netPnl.toFixed(0)}`,
+          e.realizedR !== null ? `${e.realizedR >= 0 ? '+' : ''}${fmtNum(e.realizedR, 2)}` : '—',
+          fmtPct(e.maePct, 1),
+          fmtPct(e.mfePct, 1),
+          e.trade.entrySnapshot.regimeLabel,
+        ]),
+        ...tableStyles(p),
+      });
+    }
   }
 
   stampFooters(

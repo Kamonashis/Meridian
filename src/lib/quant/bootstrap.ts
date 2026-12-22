@@ -11,6 +11,7 @@ export interface BootstrapConfig {
   lossThresholdPct: number; // e.g., 10 = loss > 10%
   vixBeta: number;
   seed?: number;
+  rng?: () => number;
 }
 
 export interface BootstrapPositionCES {
@@ -213,7 +214,7 @@ export async function runStationaryBlockBootstrap(
   const M = config.paths;
   const H = config.horizonDays;
   const jumpProb = 1 / Math.max(1, config.expectedBlockLength);
-  const rng = createMulberry32(config.seed ?? Date.now() & 0xfffffff);
+  const rng = config.rng ?? createMulberry32(config.seed ?? (Date.now() & 0xfffffff));
 
   // Store values at each step across paths for fan-chart percentiles
   const stepValues: Float64Array[] = Array.from({ length: H + 1 }, () => new Float64Array(M));

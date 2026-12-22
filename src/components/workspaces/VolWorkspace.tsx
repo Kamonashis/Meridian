@@ -16,7 +16,16 @@ import {
 import { SyncedChart } from '../charts/SyncedChart';
 import { KpiStrip, Panel, ToggleChip } from '../terminal/Panel';
 import { EquationDrawer } from '../terminal/EquationDrawer';
-import { baseAxisStyle, baseTooltipStyle, fmtNum, fmtPct, getChartPalette } from '../../lib/format';
+import { SegmentedControl } from '../ui/SegmentedControl';
+import { fmtNum, fmtPct, getChartPalette } from '../../lib/format';
+import {
+  TERMINAL_MONO_STACK,
+  TERMINAL_TOKENS,
+  buildTerminalTooltip,
+  getMinimalDataZoom,
+  getRightYAxisDefaults,
+  getTerminalXAxisDefaults,
+} from '../../lib/charts/terminal-theme';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
 import { computeMarkovTransitions } from '../../stores/quant-store';
 
@@ -40,8 +49,9 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
   const regimeFilter = useQuantStore((s) => s.regimeFilter);
 
   const p = getChartPalette(theme);
-  const axis = baseAxisStyle(theme);
-  const tooltip = baseTooltipStyle(theme);
+  const t = TERMINAL_TOKENS[theme];
+  const xDefaults = useMemo(() => getTerminalXAxisDefaults(theme), [theme]);
+  const yRight = useMemo(() => getRightYAxisDefaults(theme, 'right'), [theme]);
   const bars = history.bars;
 
   const model = useMemo(() => {
@@ -114,10 +124,18 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
 
   const priceRegimeOption = useMemo<EChartsCoreOption>(() => ({
     animation: false,
-    tooltip: { ...tooltip, trigger: 'axis' },
-    grid: { left: 56, right: 16, top: 18, bottom: 22 },
-    xAxis: { type: 'category', data: model.dates, ...axis },
-    yAxis: { type: 'value', scale: true, ...axis, splitNumber: 4 },
+    tooltip: {
+      trigger: 'axis',
+      confine: true,
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      padding: 0,
+      extraCssText: 'box-shadow:none;',
+      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtNum(val, 2) : '—')),
+    },
+    grid: { left: 12, right: 56, top: 14, bottom: 22 },
+    xAxis: { type: 'category', data: model.dates, ...xDefaults },
+    yAxis: { type: 'value', scale: true, ...yRight, splitNumber: 4 },
     dataZoom: [{ type: 'inside', start: 0, end: 100 }],
     series: [
       {
@@ -125,59 +143,67 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
         type: 'line',
         data: model.closes,
         showSymbol: false,
-        lineStyle: { color: p.amber, width: 1.5 },
+        lineStyle: { color: t.accentPrimary, width: 1.5 },
         markArea: shadeRegimes ? { silent: true, data: model.markAreas } : undefined,
       },
     ],
-  }), [model.dates, model.closes, model.markAreas, shadeRegimes, history.meta.symbol, p, axis, tooltip]);
+  }), [model.dates, model.closes, model.markAreas, shadeRegimes, history.meta.symbol, t, xDefaults, yRight, theme]);
 
   const volModelsOption = useMemo<EChartsCoreOption>(() => {
     const series: Record<string, unknown>[] = [];
-    if (showC2C) series.push({ name: `C2C(${windowDays}d)`, type: 'line', data: model.c2c, showSymbol: false, lineStyle: { color: p.slate, width: 1.3 } });
-    if (showPark) series.push({ name: `Parkinson(${windowDays}d)`, type: 'line', data: model.pk, showSymbol: false, lineStyle: { color: '#eab308', width: 1.2, type: 'dotted' } });
-    if (showGK) series.push({ name: `Garman-Klass`, type: 'line', data: model.gk, showSymbol: false, lineStyle: { color: p.violet, width: 1.2, type: 'dashed' } });
-    if (showYZ) series.push({ name: `Yang-Zhang(${windowDays}d)`, type: 'line', data: model.yz, showSymbol: false, lineStyle: { color: p.cyan, width: 1.5 } });
-    if (showEWMA) series.push({ name: `EWMA (λ=${model.ewmaLambda.toFixed(2)})`, type: 'line', data: model.ewmaSeries, showSymbol: false, lineStyle: { color: p.emerald, width: 1.3 } });
-    if (showGARCH) series.push({ name: 'GARCH(1,1)', type: 'line', data: model.garchSeries, showSymbol: false, lineStyle: { color: p.rose, width: 1.6 } });
-    if (showHAR) series.push({ name: 'HAR-RV', type: 'line', data: model.har.fittedVol, showSymbol: false, lineStyle: { color: p.amber, width: 1.3, type: 'dashed' } });
+    if (showC2C) series.push({ name: `C2C(${windowDays}d)`, type: 'line', data: model.c2c, showSymbol: false, lineStyle: { color: t.textMuted, width: 1.25 } });
+    if (showPark) series.push({ name: `Parkinson(${windowDays}d)`, type: 'line', data: model.pk, showSymbol: false, lineStyle: { color: '#eab308', width: 1.15, type: 'dotted' } });
+    if (showGK) series.push({ name: `Garman-Klass`, type: 'line', data: model.gk, showSymbol: false, lineStyle: { color: t.series[4], width: 1.15, type: 'dashed' } });
+    if (showYZ) series.push({ name: `Yang-Zhang(${windowDays}d)`, type: 'line', data: model.yz, showSymbol: false, lineStyle: { color: t.series[3], width: 1.45 } });
+    if (showEWMA) series.push({ name: `EWMA (λ=${model.ewmaLambda.toFixed(2)})`, type: 'line', data: model.ewmaSeries, showSymbol: false, lineStyle: { color: t.pos, width: 1.25 } });
+    if (showGARCH) series.push({ name: 'GARCH(1,1)', type: 'line', data: model.garchSeries, showSymbol: false, lineStyle: { color: t.neg, width: 1.55 } });
+    if (showHAR) series.push({ name: 'HAR-RV', type: 'line', data: model.har.fittedVol, showSymbol: false, lineStyle: { color: t.accentPrimary, width: 1.25, type: 'dashed' } });
 
     return {
       animation: false,
-      legend: { type: 'scroll', top: 0, left: 8, right: 8, textStyle: { color: p.text, fontSize: 10, fontFamily: 'JetBrains Mono, monospace' } },
+      legend: { type: 'scroll', top: 2, left: 10, right: 56, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
       tooltip: {
-        ...tooltip,
         trigger: 'axis',
-        valueFormatter: (v: unknown) => (typeof v === 'number' ? fmtPct(v, 2) : '—'),
+        confine: true,
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        padding: 0,
+        extraCssText: 'box-shadow:none;',
+        formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtPct(val, 2) : '—')),
       },
-      grid: { left: 56, right: 16, top: 32, bottom: 48 },
-      xAxis: { type: 'category', data: model.dates, ...axis },
+      grid: { left: 12, right: 56, top: 28, bottom: 44 },
+      xAxis: { type: 'category', data: model.dates, ...xDefaults },
       yAxis: {
         type: 'value',
-        ...axis,
-        axisLabel: { ...axis.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` },
+        ...yRight,
+        axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` },
       },
       dataZoom: [
         { type: 'inside', start: 0, end: 100 },
-        { type: 'slider', height: 15, bottom: 4, borderColor: p.border },
+        getMinimalDataZoom(theme, 0),
       ],
       series,
     };
-  }, [model, windowDays, showC2C, showPark, showGK, showYZ, showEWMA, showGARCH, showHAR, p, axis, tooltip]);
+  }, [model, windowDays, showC2C, showPark, showGK, showYZ, showEWMA, showGARCH, showHAR, t, xDefaults, yRight, theme]);
 
   const ddOption = useMemo<EChartsCoreOption>(() => ({
     animation: false,
     tooltip: {
-      ...tooltip,
       trigger: 'axis',
-      valueFormatter: (v: unknown) => (typeof v === 'number' ? fmtPct(v, 2) : '—'),
+      confine: true,
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      padding: 0,
+      extraCssText: 'box-shadow:none;',
+      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtPct(val, 2) : '—')),
     },
-    grid: { left: 56, right: 16, top: 14, bottom: 22 },
-    xAxis: { type: 'category', data: model.dates, ...axis },
+    grid: { left: 12, right: 56, top: 14, bottom: 22 },
+    xAxis: { type: 'category', data: model.dates, ...xDefaults },
     yAxis: {
       type: 'value',
       max: 0,
-      ...axis,
-      axisLabel: { ...axis.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` },
+      ...yRight,
+      axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` },
     },
     dataZoom: [{ type: 'inside', start: 0, end: 100 }],
     series: [
@@ -186,11 +212,11 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
         type: 'line',
         data: model.drawdowns.series,
         showSymbol: false,
-        lineStyle: { color: p.rose, width: 1.4 },
-        areaStyle: { color: theme === 'dark' ? 'rgba(244, 63, 94, 0.22)' : 'rgba(190, 18, 60, 0.16)' },
+        lineStyle: { color: t.neg, width: 1.35 },
+        areaStyle: { color: theme === 'dark' ? 'rgba(240, 68, 82, 0.18)' : 'rgba(201, 42, 62, 0.14)' },
       },
     ],
-  }), [model.dates, model.drawdowns.series, p, axis, tooltip, theme]);
+  }), [model.dates, model.drawdowns.series, t, xDefaults, yRight, theme]);
 
   const lastGarch = model.garchSeries.filter((v): v is number => v !== null).at(-1) ?? 0;
   const lastYZ = model.yz.filter((v): v is number => v !== null).at(-1) ?? 0;
@@ -248,10 +274,11 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
         ]}
       />
 
-      <div className="p-2 flex flex-col gap-2">
+      <div className="flex flex-col gap-px bg-[var(--bg-seam)] border-t border-[var(--bg-seam)]">
         <Panel
           title="Price & Volatility Regime Shading"
           subtitle="Green: Low-vol regime · Unshaded: Normal · Rose: High-vol stress (3-state EM GMM)"
+          noPad
           actions={
             <ToggleChip active={shadeRegimes} onClick={() => setShadeRegimes((v) => !v)}>
               Regime Shading
@@ -264,22 +291,20 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
         <Panel
           title="Multi-Model Annualized Volatility"
           subtitle="Realized, range-based & conditional volatility models"
+          noPad
           actions={
             <>
-              <div className="flex items-center gap-0.5 border t-border rounded-sm p-0.5 t-surface-alt">
-                {[10, 21, 63].map((w) => (
-                  <button
-                    key={w}
-                    type="button"
-                    onClick={() => setWindowDays(w)}
-                    className={`px-1.5 py-0.5 text-[10px] rounded-sm cursor-pointer ${
-                      windowDays === w ? 'bg-[var(--accent-amber)] text-slate-950 font-semibold' : 't-text-muted hover:t-text'
-                    }`}
-                  >
-                    {w}d
-                  </button>
-                ))}
-              </div>
+              <SegmentedControl<number>
+                size="xs"
+                value={windowDays}
+                onChange={setWindowDays}
+                ariaLabel="Rolling volatility window"
+                options={[
+                  { value: 10, label: '10d' },
+                  { value: 21, label: '21d' },
+                  { value: 63, label: '63d' },
+                ]}
+              />
               <ToggleChip active={showC2C} onClick={() => setShowC2C((v) => !v)} colorDot={p.slate}>C2C</ToggleChip>
               <ToggleChip active={showPark} onClick={() => setShowPark((v) => !v)} colorDot="#eab308">Park</ToggleChip>
               <ToggleChip active={showGK} onClick={() => setShowGK((v) => !v)} colorDot={p.violet}>GK</ToggleChip>
@@ -291,24 +316,34 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
             </>
           }
         >
-          <SyncedChart option={volModelsOption} height={250} syncGroup="master-sync" testId="vol-models-chart" />
+          <SyncedChart option={volModelsOption} height={255} syncGroup="master-sync" testId="vol-models-chart" />
           <EquationDrawer equations={equations} />
         </Panel>
 
-        <div className="grid grid-cols-1 xl:grid-cols-[1.2fr_1fr] gap-2">
-          <Panel title="Underwater Drawdown" subtitle="Percentage decline from running high-water mark">
-            <SyncedChart option={ddOption} height={190} syncGroup="master-sync" testId="vol-drawdown-chart" />
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+          <Panel
+            title="Underwater Drawdown"
+            subtitle="Percentage decline from running high-water mark"
+            className="xl:col-span-7"
+            noPad
+          >
+            <SyncedChart option={ddOption} height={195} syncGroup="master-sync" testId="vol-drawdown-chart" />
           </Panel>
-          <Panel title="Markov 3×3 Regime Transition Matrix" subtitle="Empirical P(Sₜ₊₁ = j | Sₜ = i) · state persistence on diagonal">
-            <div className="overflow-x-auto p-1">
+          <Panel
+            title="Markov 3×3 Regime Transition Matrix"
+            subtitle="Empirical P(Sₜ₊₁ = j | Sₜ = i) · state persistence on diagonal"
+            className="xl:col-span-5"
+            noPad
+          >
+            <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-[11px] font-mono">
                 <thead>
-                  <tr className="border-b t-border t-surface-alt t-text-muted">
-                    <th className="px-2 py-1.5 font-medium">From \ To</th>
-                    <th className="px-2 py-1.5 font-medium text-right text-[var(--accent-emerald)]">Low Vol</th>
-                    <th className="px-2 py-1.5 font-medium text-right text-[var(--accent-cyan)]">Normal</th>
-                    <th className="px-2 py-1.5 font-medium text-right text-[var(--accent-rose)]">Stress</th>
-                    <th className="px-2 py-1.5 font-medium text-right">n</th>
+                  <tr className="h-7 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                    <th className="px-3 font-medium">From \ To</th>
+                    <th className="px-2 font-medium text-right text-[var(--pos)]">Low Vol</th>
+                    <th className="px-2 font-medium text-right text-[var(--series-4)]">Normal</th>
+                    <th className="px-2 font-medium text-right text-[var(--neg)]">Stress</th>
+                    <th className="px-3 font-medium text-right">n</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -318,62 +353,62 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
                     const rowTotal = rowCounts[0] + rowCounts[1] + rowCounts[2];
                     const isActiveRow = regimeFilter === r;
                     return (
-                      <tr key={label} className={`border-b t-border last:border-b-0 ${isActiveRow ? 'bg-[var(--accent-amber-soft)]' : 'hover:bg-[var(--bg-hover)]'}`}>
-                        <td className="px-2 py-1.5 font-semibold t-text whitespace-nowrap">{label}</td>
+                      <tr key={label} className={`h-8 border-b border-[var(--border-subtle)] last:border-b-0 ${isActiveRow ? 'bg-[var(--accent-primary-soft)]' : 'hover:bg-[var(--bg-hover)]'}`}>
+                        <td className="px-3 font-medium text-[var(--text-primary)] whitespace-nowrap">{label}</td>
                         {[0, 1, 2].map((c) => {
                           const prob = rowProbs[c];
                           const isDiag = r === c;
                           return (
                             <td
                               key={c}
-                              className={`num px-2 py-1.5 text-right whitespace-nowrap ${
-                                isDiag ? 'font-bold text-[var(--accent-amber)]' : 't-text-secondary'
+                              className={`num px-2 text-right whitespace-nowrap ${
+                                isDiag ? 'font-semibold text-[var(--accent-primary)]' : 'text-[var(--text-secondary)]'
                               }`}
                             >
-                              {fmtPct(prob, 1)} <span className="text-[9px] t-text-muted">({rowCounts[c]})</span>
+                              {fmtPct(prob, 1)} <span className="text-[9px] text-[var(--text-muted)]">({rowCounts[c]})</span>
                             </td>
                           );
                         })}
-                        <td className="num px-2 py-1.5 text-right t-text-muted">{rowTotal}</td>
+                        <td className="num px-3 text-right text-[var(--text-muted)]">{rowTotal}</td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
-              <div className="px-2 pt-2 text-[10px] t-text-muted flex flex-wrap gap-x-3 gap-y-0.5">
-                <span>State Centers:</span>
-                <span className="num text-[var(--accent-emerald)]">Low {fmtPct(model.regime.means[0], 1)}</span>
-                <span className="num text-[var(--accent-cyan)]">Normal {fmtPct(model.regime.means[1], 1)}</span>
-                <span className="num text-[var(--accent-rose)]">Stress {fmtPct(model.regime.means[2], 1)}</span>
+              <div className="px-3 py-2 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] font-mono text-[10px] text-[var(--text-muted)] flex flex-wrap gap-x-3 gap-y-0.5">
+                <span className="uppercase tracking-[0.05em]">State Centers</span>
+                <span className="num text-[var(--pos)]">Low {fmtPct(model.regime.means[0], 1)}</span>
+                <span className="num text-[var(--series-4)]">Normal {fmtPct(model.regime.means[1], 1)}</span>
+                <span className="num text-[var(--neg)]">Stress {fmtPct(model.regime.means[2], 1)}</span>
               </div>
             </div>
           </Panel>
         </div>
 
-        <Panel title="Top 5 Historical Drawdowns" subtitle="Peak, trough, recovery & trading-day duration">
+        <Panel title="Top 5 Historical Drawdowns" subtitle="Peak, trough, recovery & trading-day duration" noPad>
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-[11px]">
+            <table className="w-full text-left border-collapse font-mono text-[11px]">
               <thead>
-                <tr className="border-b t-border t-surface-alt t-text-muted">
-                  <th className="px-2.5 py-1.5 font-medium">Peak</th>
-                  <th className="px-2.5 py-1.5 font-medium">Trough</th>
-                  <th className="px-2.5 py-1.5 font-medium">Recovery</th>
-                  <th className="px-2.5 py-1.5 font-medium text-right">Depth</th>
-                  <th className="px-2.5 py-1.5 font-medium text-right">Days</th>
+                <tr className="h-7 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[10px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
+                  <th className="px-3 font-medium">Peak</th>
+                  <th className="px-2 font-medium">Trough</th>
+                  <th className="px-2 font-medium">Recovery</th>
+                  <th className="px-2 font-medium text-right">Depth</th>
+                  <th className="px-3 font-medium text-right">Days</th>
                 </tr>
               </thead>
               <tbody>
                 {model.drawdowns.episodes.map((ep) => (
-                  <tr key={`${ep.peakDate}-${ep.troughDate}`} className="border-b t-border last:border-b-0 hover:bg-[var(--bg-hover)]">
-                    <td className="num px-2.5 py-1.5 t-text-secondary whitespace-nowrap">{ep.peakDate}</td>
-                    <td className="num px-2.5 py-1.5 t-text-secondary whitespace-nowrap">{ep.troughDate}</td>
-                    <td className="num px-2.5 py-1.5 t-text-muted whitespace-nowrap">{ep.recoveryDate ?? 'Open'}</td>
-                    <td className="num px-2.5 py-1.5 text-right font-semibold text-[var(--accent-rose)] whitespace-nowrap">{fmtPct(ep.depth, 2)}</td>
-                    <td className="num px-2.5 py-1.5 text-right t-text whitespace-nowrap">{ep.durationDays}</td>
+                  <tr key={`${ep.peakDate}-${ep.troughDate}`} className="h-7 border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)] transition-colors">
+                    <td className="num px-3 text-[var(--text-secondary)] whitespace-nowrap">{ep.peakDate}</td>
+                    <td className="num px-2 text-[var(--text-secondary)] whitespace-nowrap">{ep.troughDate}</td>
+                    <td className="num px-2 text-[var(--text-muted)] whitespace-nowrap">{ep.recoveryDate ?? 'Open'}</td>
+                    <td className="num px-2 text-right font-semibold text-[var(--neg)] whitespace-nowrap">{fmtPct(ep.depth, 2)}</td>
+                    <td className="num px-3 text-right text-[var(--text-primary)] whitespace-nowrap">{ep.durationDays}</td>
                   </tr>
                 ))}
                 {model.drawdowns.episodes.length === 0 && (
-                  <tr><td colSpan={5} className="px-3 py-4 text-center t-text-muted">No drawdowns exceeding 0.5% in window.</td></tr>
+                  <tr><td colSpan={5} className="px-3 py-4 text-center text-[var(--text-muted)]">No drawdowns exceeding 0.5% in window.</td></tr>
                 )}
               </tbody>
             </table>

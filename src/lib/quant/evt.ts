@@ -106,49 +106,61 @@ export function fitGPD(losses: number[], thresholdQuantile = 0.95): GpdFitResult
     return Number.isFinite(nll) ? nll : 1e12;
   };
 
-  // Refine with small 2D Nelder-Mead
-  const simplex = [
-    { x: xiInit, b: betaInit, f: negLogLik(xiInit, betaInit) },
-    { x: Math.min(0.9, xiInit + 0.08), b: betaInit, f: 0 },
-    { x: xiInit, b: betaInit * 1.15, f: 0 },
-  ];
-  simplex[1].f = negLogLik(simplex[1].x, simplex[1].b);
-  simplex[2].f = negLogLik(simplex[2].x, simplex[2].b);
+  // Refine with 2D Nelder-Mead from feasible starting points (PWM if feasible, else exponential MLE)
+  const runNelderMead = (startXi: number, startBeta: number) => {
+    const simplex = [
+      { x: startXi, b: startBeta, f: negLogLik(startXi, startBeta) },
+      { x: Math.min(0.95, startXi + 0.08), b: startBeta, f: 0 },
+      { x: startXi, b: startBeta * 1.15, f: 0 },
+    ];
+    simplex[1].f = negLogLik(simplex[1].x, simplex[1].b);
+    simplex[2].f = negLogLik(simplex[2].x, simplex[2].b);
 
-  for (let iter = 0; iter < 80; iter++) {
-    simplex.sort((a, c) => a.f - c.f);
-    if (Math.abs(simplex[2].f - simplex[0].f) < 1e-6) break;
-    const cx = (simplex[0].x + simplex[1].x) / 2;
-    const cb = (simplex[0].b + simplex[1].b) / 2;
-    const rx = cx + (cx - simplex[2].x);
-    const rb = cb + (cb - simplex[2].b);
-    const fr = negLogLik(rx, rb);
-    if (fr < simplex[1].f && fr >= simplex[0].f) {
-      simplex[2] = { x: rx, b: rb, f: fr };
-    } else if (fr < simplex[0].f) {
-      const ex = cx + 2 * (rx - cx);
-      const eb = cb + 2 * (rb - cb);
-      const fe = negLogLik(ex, eb);
-      simplex[2] = fe < fr ? { x: ex, b: eb, f: fe } : { x: rx, b: rb, f: fr };
-    } else {
-      const kx = cx + 0.5 * (simplex[2].x - cx);
-      const kb = cb + 0.5 * (simplex[2].b - cb);
-      const fk = negLogLik(kx, kb);
-      if (fk < simplex[2].f) {
-        simplex[2] = { x: kx, b: kb, f: fk };
+    for (let iter = 0; iter < 200; iter++) {
+      simplex.sort((a, c) => a.f - c.f);
+      if (Math.abs(simplex[2].f - simplex[0].f) < 1e-9) break;
+      const cx = (simplex[0].x + simplex[1].x) / 2;
+      const cb = (simplex[0].b + simplex[1].b) / 2;
+      const rx = cx + (cx - simplex[2].x);
+      const rb = cb + (cb - simplex[2].b);
+      const fr = negLogLik(rx, rb);
+      if (fr < simplex[1].f && fr >= simplex[0].f) {
+        simplex[2] = { x: rx, b: rb, f: fr };
+      } else if (fr < simplex[0].f) {
+        const ex = cx + 2 * (rx - cx);
+        const eb = cb + 2 * (rb - cb);
+        const fe = negLogLik(ex, eb);
+        simplex[2] = fe < fr ? { x: ex, b: eb, f: fe } : { x: rx, b: rb, f: fr };
       } else {
-        simplex[1].x = simplex[0].x + 0.5 * (simplex[1].x - simplex[0].x);
-        simplex[1].b = simplex[0].b + 0.5 * (simplex[1].b - simplex[0].b);
-        simplex[1].f = negLogLik(simplex[1].x, simplex[1].b);
-        simplex[2].x = simplex[0].x + 0.5 * (simplex[2].x - simplex[0].x);
-        simplex[2].b = simplex[0].b + 0.5 * (simplex[2].b - simplex[0].b);
-        simplex[2].f = negLogLik(simplex[2].x, simplex[2].b);
+        const kx = cx + 0.5 * (simplex[2].x - cx);
+        const kb = cb + 0.5 * (simplex[2].b - cb);
+        const fk = negLogLik(kx, kb);
+        if (fk < simplex[2].f) {
+          simplex[2] = { x: kx, b: kb, f: fk };
+        } else {
+          simplex[1].x = simplex[0].x + 0.5 * (simplex[1].x - simplex[0].x);
+          simplex[1].b = simplex[0].b + 0.5 * (simplex[1].b - simplex[0].b);
+          simplex[1].f = negLogLik(simplex[1].x, simplex[1].b);
+          simplex[2].x = simplex[0].x + 0.5 * (simplex[2].x - simplex[0].x);
+          simplex[2].b = simplex[0].b + 0.5 * (simplex[2].b - simplex[0].b);
+          simplex[2].f = negLogLik(simplex[2].x, simplex[2].b);
+        }
       }
     }
-  }
-  simplex.sort((a, c) => a.f - c.f);
-  const xi = simplex[0].f < 1e10 ? simplex[0].x : xiInit;
-  const beta = simplex[0].f < 1e10 ? simplex[0].b : betaInit;
+    simplex.sort((a, c) => a.f - c.f);
+    return simplex[0];
+  };
+
+  const expScale = Math.max(b0, 1e-6);
+  const candidates = [
+    runNelderMead(xiInit, betaInit),
+    runNelderMead(0, expScale),
+    runNelderMead(0.15, expScale),
+  ].sort((a, c) => a.f - c.f);
+
+  const best = candidates[0];
+  const xi = best.f < 1e10 ? best.x : 0;
+  const beta = best.f < 1e10 ? best.b : expScale;
   const logLik = -negLogLik(xi, beta);
 
   const empiricalSurvival = exceedances.map((_, i) => 1 - (i + 0.5) / k);

@@ -1,7 +1,8 @@
 import React, { useEffect } from 'react';
-import { RefreshCw, AlertTriangle, X, Copy } from 'lucide-react';
+import { AlertTriangle, X, Copy } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import {
+  CreditApiResponse,
   FactorsResponse,
   FundamentalsResponse,
   HistoryResponse,
@@ -15,6 +16,11 @@ import { useLiveTicks } from './hooks/useLiveTicks';
 import { CommandBar } from './components/terminal/CommandBar';
 import { WorkspaceNav } from './components/terminal/WorkspaceNav';
 import { ConditioningRibbon } from './components/terminal/ConditioningRibbon';
+import { KeyboardShortcuts } from './components/terminal/KeyboardShortcuts';
+import { CommandPalette } from './components/terminal/CommandPalette';
+import { WatchlistRail } from './components/terminal/WatchlistRail';
+import { AlertScheduler } from './components/terminal/AlertScheduler';
+import { TerminalSkeleton } from './components/ui/TerminalSkeleton';
 import { TapeWorkspace } from './components/workspaces/TapeWorkspace';
 import { StatWorkspace } from './components/workspaces/StatWorkspace';
 import { VolWorkspace } from './components/workspaces/VolWorkspace';
@@ -27,6 +33,16 @@ import { ValWorkspace } from './components/workspaces/ValWorkspace';
 import { StratWorkspace } from './components/workspaces/StratWorkspace';
 import { SynthWorkspace } from './components/workspaces/SynthWorkspace';
 import { StressWorkspace } from './components/workspaces/StressWorkspace';
+import { AlertWorkspace } from './components/workspaces/AlertWorkspace';
+import { HedgeWorkspace } from './components/workspaces/HedgeWorkspace';
+import { PairsWorkspace } from './components/workspaces/PairsWorkspace';
+import { AllocWorkspace } from './components/workspaces/AllocWorkspace';
+import { CreditWorkspace } from './components/workspaces/CreditWorkspace';
+import { ScriptWorkspace } from './components/workspaces/ScriptWorkspace';
+import { ScanWorkspace } from './components/workspaces/ScanWorkspace';
+import { BlotterWorkspace } from './components/workspaces/BlotterWorkspace';
+import { CopilotDrawer } from './components/terminal/CopilotDrawer';
+import { LogTradeModal } from './components/terminal/LogTradeModal';
 
 export default function App() {
   const {
@@ -60,6 +76,14 @@ export default function App() {
     liveTickFlash,
     lastTickAt,
     toast,
+    pairsLeg2,
+    allocBasket,
+    allocData,
+    allocLoading,
+    allocError,
+    creditData,
+    creditLoading,
+    creditError,
   } = useQuantStore(
     useShallow((s) => ({
       symbol: s.symbol,
@@ -92,6 +116,14 @@ export default function App() {
       liveTickFlash: s.liveTickFlash,
       lastTickAt: s.lastTickAt,
       toast: s.toast,
+      pairsLeg2: s.pairsLeg2,
+      allocBasket: s.allocBasket,
+      allocData: s.allocData,
+      allocLoading: s.allocLoading,
+      allocError: s.allocError,
+      creditData: s.creditData,
+      creditLoading: s.creditLoading,
+      creditError: s.creditError,
     })),
   );
   const activeLiveTick = useQuantStore((s) => s.liveTicks[s.symbol]);
@@ -117,6 +149,9 @@ export default function App() {
     setStressState,
     triggerReload,
     setToast,
+    setPairsLeg2HistoryState,
+    setAllocDataState,
+    setCreditDataState,
   } = useQuantStore(
     useShallow((s) => ({
       toggleLiveStream: s.toggleLiveStream,
@@ -139,6 +174,9 @@ export default function App() {
       setStressState: s.setStressState,
       triggerReload: s.triggerReload,
       setToast: s.setToast,
+      setPairsLeg2HistoryState: s.setPairsLeg2HistoryState,
+      setAllocDataState: s.setAllocDataState,
+      setCreditDataState: s.setCreditDataState,
     })),
   );
 
@@ -372,6 +410,119 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspace, stressSymbolsKey, crisisKey, reloadNonce]);
 
+  // Fetch Leg 2 historical OHLCV when PAIRS workspace is active
+  useEffect(() => {
+    if (workspace !== 'PAIRS' || !pairsLeg2) return;
+    const controller = new AbortController();
+    setPairsLeg2HistoryState(null, true, null);
+    const t0 = performance.now();
+    fetch(
+      `/api/market/history?symbol=${encodeURIComponent(pairsLeg2)}&range=${encodeURIComponent(range)}&interval=${encodeURIComponent(interval)}`,
+      { signal: controller.signal },
+    )
+      .then(async (res) => {
+        recordApiCacheHeader('/api/market/history', res, performance.now() - t0);
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error || `HTTP ${res.status}`);
+        }
+        return (await res.json()) as HistoryResponse;
+      })
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          if (!data.bars || data.bars.length === 0) {
+            throw new Error(`No historical bars returned for ${pairsLeg2}.`);
+          }
+          setPairsLeg2HistoryState(data, false, null);
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setPairsLeg2HistoryState(
+          null,
+          false,
+          err instanceof Error ? err.message : `Failed to load ${pairsLeg2}.`,
+        );
+      });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace, pairsLeg2, range, interval, reloadNonce]);
+
+  // Fetch synchronized multi-asset basket when ALLOC workspace is active
+  const allocBasketKey = allocBasket.join(',');
+  useEffect(() => {
+    if (workspace !== 'ALLOC' || allocBasket.length < 2) return;
+    const primary = allocBasket[0];
+    const peersStr = allocBasket.slice(1).join(',');
+    const allocRange = ['1d', '5d', '1mo', '3mo'].includes(range) ? '2y' : range;
+    const controller = new AbortController();
+    setAllocDataState(allocData, true, null);
+    const t0 = performance.now();
+    fetch(
+      `/api/market/multi?primary=${encodeURIComponent(primary)}&peers=${encodeURIComponent(peersStr)}&range=${encodeURIComponent(allocRange)}`,
+      { signal: controller.signal },
+    )
+      .then(async (res) => {
+        recordApiCacheHeader('/api/market/multi', res, performance.now() - t0);
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error || `HTTP ${res.status}`);
+        }
+        return (await res.json()) as MultiResponse;
+      })
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setAllocDataState(data, false, null);
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setAllocDataState(
+          null,
+          false,
+          err instanceof Error ? err.message : 'Failed to fetch allocation basket.',
+        );
+      });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace, allocBasketKey, range, reloadNonce]);
+
+  // Fetch Treasury yield curve, credit ETFs & balance-sheet snapshot when CREDIT workspace is active
+  useEffect(() => {
+    if (workspace !== 'CREDIT') return;
+    const creditRange = range === '1y' || range === '2y' || range === '5y' || range === '10y' ? range : '2y';
+    const controller = new AbortController();
+    setCreditDataState(creditData, true, null);
+    const t0 = performance.now();
+    fetch(
+      `/api/market/credit?symbol=${encodeURIComponent(symbol)}&range=${encodeURIComponent(creditRange)}`,
+      { signal: controller.signal },
+    )
+      .then(async (res) => {
+        recordApiCacheHeader('/api/market/credit', res, performance.now() - t0);
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error || `HTTP ${res.status}`);
+        }
+        return (await res.json()) as CreditApiResponse;
+      })
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setCreditDataState(data, false, null);
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setCreditDataState(
+          null,
+          false,
+          err instanceof Error ? err.message : 'Failed to fetch credit and yield curve data.',
+        );
+      });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace, symbol, range, reloadNonce]);
+
   const lastBar = history?.bars.at(-1) ?? null;
   const prevBar = history && history.bars.length > 1 ? history.bars[history.bars.length - 2] : null;
   const dayChangePct = activeLiveTick
@@ -390,6 +541,7 @@ export default function App() {
         currency={history?.meta.currency || 'USD'}
         range={range}
         interval={interval}
+        benchmark={benchmark}
         provenance={history?.provenance ?? 'LIVE'}
         theme={theme}
         liveStreamEnabled={liveStreamEnabled}
@@ -406,43 +558,65 @@ export default function App() {
         onToggleLiveStream={toggleLiveStream}
       />
 
-      <ConditioningRibbon />
-
       <WorkspaceNav active={workspace} onChange={setWorkspace} />
 
-      <main className="flex-1 min-w-0 flex flex-col">
+      <ConditioningRibbon />
+
+      <div className="flex-1 min-h-[calc(100vh-106px)] flex min-w-0">
+        <WatchlistRail />
+
+        <main className="flex-1 min-w-0 flex flex-col">
         {workspace === 'STRESS' ? (
           <StressWorkspace
             theme={theme}
             activeSymbolPrice={history?.meta.regularMarketPrice ?? history?.bars.at(-1)?.splitAdjClose ?? null}
             onRefreshStress={triggerReload}
           />
+        ) : workspace === 'ALERT' ? (
+          <AlertWorkspace theme={theme} />
+        ) : workspace === 'ALLOC' ? (
+          <AllocWorkspace
+            multi={allocData}
+            loading={allocLoading}
+            error={allocError}
+            theme={theme}
+          />
+        ) : workspace === 'CREDIT' ? (
+          <CreditWorkspace
+            creditData={creditData}
+            loading={creditLoading}
+            error={creditError}
+            theme={theme}
+          />
+        ) : workspace === 'SCAN' ? (
+          <ScanWorkspace theme={theme} />
+        ) : workspace === 'BLOTTER' ? (
+          <BlotterWorkspace theme={theme} />
         ) : (
           <>
         {historyLoading && !history && (
-          <div className="p-8 flex flex-col items-center justify-center gap-2 text-xs font-mono t-text-muted">
-            <RefreshCw className="h-4 w-4 animate-spin text-[var(--accent-amber)]" />
-            <span>Loading {symbol} market time series...</span>
-          </div>
+          <TerminalSkeleton label={`Loading ${symbol} market time series`} />
         )}
 
         {historyError && !historyLoading && (
-          <div className="p-6 max-w-lg mx-auto my-8 border t-border t-surface flex flex-col items-center gap-3 text-center">
-            <AlertTriangle className="h-5 w-5 text-[var(--accent-rose)]" />
-            <div className="text-sm font-medium t-text">Unable to load {symbol}</div>
-            <p className="text-xs t-text-muted">{historyError}</p>
+          <div className="p-5 max-w-md mx-auto my-8 rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] flex flex-col items-center gap-3 text-center">
+            <AlertTriangle className="h-5 w-5 text-[var(--neg)]" />
+            <div className="font-mono text-xs font-semibold uppercase tracking-[0.06em] text-[var(--text-primary)]">
+              Unable to load {symbol}
+            </div>
+            <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">{historyError}</p>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={triggerReload}
-                className="rounded border border-[var(--accent-amber)] bg-[var(--accent-amber-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--accent-amber)] cursor-pointer"
+                className="h-[26px] rounded-[3px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] px-3 font-mono text-[10px] font-semibold uppercase tracking-[0.04em] text-[var(--accent-primary)] cursor-pointer transition-colors hover:bg-[var(--accent-primary)] hover:text-[#08090B]"
               >
                 Retry
               </button>
               <button
                 type="button"
                 onClick={() => setSymbol('AAPL')}
-                className="rounded border t-border t-surface-alt px-3 py-1.5 text-xs t-text cursor-pointer"
+                className="h-[26px] rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-control)] px-3 font-mono text-[10px] text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer transition-colors"
               >
                 Return to AAPL
               </button>
@@ -453,7 +627,7 @@ export default function App() {
         {history && (
           <div className={historyLoading ? 'opacity-65 transition-opacity' : ''}>
             {history.warnings && history.warnings.length > 0 && (
-              <div className="px-3 py-1 text-[10px] font-mono border-b t-border t-surface-alt text-[var(--accent-amber)]">
+              <div className="px-3 py-1 font-mono text-[10px] border-b border-[var(--border-subtle)] bg-[var(--warn-soft)] text-[var(--warn)]">
                 {history.warnings.join(' · ')}
               </div>
             )}
@@ -532,25 +706,42 @@ export default function App() {
             {workspace === 'SYNTH' && (
               <SynthWorkspace history={history} theme={theme} priceMode={priceMode} />
             )}
+            {workspace === 'HEDGE' && (
+              <HedgeWorkspace history={history} options={options} theme={theme} interval={interval} />
+            )}
+            {workspace === 'PAIRS' && (
+              <PairsWorkspace history={history} theme={theme} />
+            )}
+            {workspace === 'SCRIPT' && (
+              <ScriptWorkspace history={history} theme={theme} priceMode={priceMode} />
+            )}
           </div>
         )}
           </>
         )}
-      </main>
+        </main>
+
+        <CopilotDrawer />
+      </div>
+
+      <KeyboardShortcuts />
+      <CommandPalette />
+      <LogTradeModal />
+      <AlertScheduler />
 
       {toast && (
         <div
           role="status"
           data-testid="terminal-toast"
-          className={`fixed bottom-3 right-3 z-50 max-w-md rounded border px-3 py-2 shadow-2xl font-mono text-[11px] flex items-center gap-2.5 t-surface ${
+          className={`fixed bottom-3 right-3 z-50 max-w-md rounded-[3px] border px-3 py-2 bg-[var(--bg-elevated)] font-mono text-[11px] flex items-center gap-2.5 shadow-[0_12px_32px_rgba(0,0,0,0.45)] ${
             toast.tone === 'warn'
-              ? 'border-[var(--accent-amber)] text-[var(--accent-amber)]'
+              ? 'border-[var(--warn)] text-[var(--warn)]'
               : toast.tone === 'success'
-                ? 'border-[var(--accent-emerald)] text-[var(--accent-emerald)]'
-                : 'border-[var(--accent-cyan)] text-[var(--accent-cyan)]'
+                ? 'border-[var(--pos)] text-[var(--pos)]'
+                : 'border-[var(--series-4)] text-[var(--series-4)]'
           }`}
         >
-          <span className="leading-snug flex-1 min-w-0 t-text">{toast.message}</span>
+          <span className="leading-snug flex-1 min-w-0 text-[var(--text-primary)]">{toast.message}</span>
           {toast.fallbackJson && (
             <button
               type="button"
@@ -558,7 +749,7 @@ export default function App() {
                 navigator.clipboard?.writeText(toast.fallbackJson || '').catch(() => {});
                 setToast({ message: 'Full JSON snapshot copied to clipboard.', tone: 'success' });
               }}
-              className="flex items-center gap-1 rounded border border-[var(--accent-amber)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-amber)] hover:bg-[var(--accent-amber-soft)] shrink-0 cursor-pointer"
+              className="flex items-center gap-1 rounded-[2px] border border-[var(--accent-primary)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary-soft)] shrink-0 cursor-pointer"
             >
               <Copy className="h-3 w-3" />
               Copy JSON
@@ -568,7 +759,7 @@ export default function App() {
             type="button"
             onClick={() => setToast(null)}
             aria-label="Dismiss notification"
-            className="t-text-muted hover:t-text shrink-0 cursor-pointer"
+            className="text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0 cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>

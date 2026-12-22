@@ -1,5 +1,7 @@
 import YahooFinance from 'yahoo-finance2';
 import type {
+  CreditApiResponse,
+  CreditBalanceSheetSnapshot,
   DividendEvent,
   EarningsRecord,
   FactorsResponse,
@@ -19,7 +21,15 @@ import type {
   SplitEvent,
   StressApiResponse,
 } from '../lib/quant/types';
-import { solveImpliedVolatility, timeToExpiryYears } from '../lib/quant/options';
+import { computeGEXAndSkew, solveImpliedVolatility, timeToExpiryYears } from '../lib/quant/options';
+import { normalizeYahooYieldSeries } from '../lib/quant/credit';
+import { closeToCloseVol, classifyVolatilityRegimes, fitGarch11 } from '../lib/quant/volatility';
+import { computeVaRComparison } from '../lib/quant/evt';
+import { computeRollingBetaAlpha } from '../lib/quant/stats';
+import { getSectorLookup, type UniverseId } from '../lib/data/universes';
+import type { ScanRow } from '../lib/quant/screener';
+import type { WatchlistItem, WatchlistResponse } from '../lib/terminal/watchlist-types';
+import { buildTickerSignalSnapshot, type TickerSignalSnapshot } from '../lib/quant/signals';
 
 import { marketCache, type CacheStats } from '../lib/server/cache';
 
@@ -679,7 +689,7 @@ export async function fetchFundamentals(symbol: string): Promise<FundamentalsRes
 }
 
 export async function fetchMulti(primary: string, peers: string[], range: Range): Promise<MultiResponse> {
-  const uniqueSymbols = Array.from(new Set([primary, ...peers])).slice(0, 9);
+  const uniqueSymbols = Array.from(new Set([primary, ...peers])).slice(0, 15);
   const cacheKey = `multi:${uniqueSymbols.join(',')}:${range}`;
   const { value } = await marketCache.getOrFetch<MultiResponse>(
     cacheKey,
@@ -784,32 +794,38 @@ export async function fetchMulti(primary: string, peers: string[], range: Range)
   return value;
 }
 
+const ALLOWED_SEARCH_TYPES = new Set(['EQUITY', 'ETF', 'INDEX']);
+
 export async function searchTickers(query: string): Promise<SearchResult[]> {
   const clean = query.trim().slice(0, 32);
-  if (!clean) return [];
+  if (clean.length < 2) return [];
   const cacheKey = `search:${clean.toUpperCase()}`;
-  const cached = marketCache.get<SearchResult[]>(cacheKey);
-  if (cached !== undefined) return cached;
-
-  try {
-    const res = await yf.search(clean, { quotesCount: 10, newsCount: 0 });
-    const out: SearchResult[] = (res.quotes ?? [])
-      .filter((q) => 'symbol' in q && typeof q.symbol === 'string')
-      .map((q) => {
-        const rec = q as Record<string, unknown>;
-        return {
-          symbol: String(rec.symbol ?? ''),
-          shortName: String(rec.shortname ?? rec.longname ?? rec.symbol ?? ''),
-          exchange: String(rec.exchDisp ?? rec.exchange ?? ''),
-          quoteType: String(rec.quoteType ?? 'EQUITY'),
-        };
-      })
-      .slice(0, 10);
-    marketCache.set(cacheKey, out, 300_000);
-    return out;
-  } catch {
-    return [];
-  }
+  const { value } = await marketCache.getOrFetch<SearchResult[]>(
+    cacheKey,
+    600_000,
+    async () => {
+      try {
+        const res = await yf.search(clean, { quotesCount: 16, newsCount: 0 });
+        const rawQuotes = (res.quotes ?? [])
+          .filter((q) => 'symbol' in q && typeof q.symbol === 'string')
+          .map((q) => {
+            const rec = q as Record<string, unknown>;
+            return {
+              symbol: String(rec.symbol ?? ''),
+              shortName: String(rec.shortname ?? rec.longname ?? rec.symbol ?? ''),
+              exchange: String(rec.exchDisp ?? rec.exchange ?? ''),
+              quoteType: String(rec.quoteType ?? 'EQUITY').toUpperCase(),
+            };
+          });
+        const preferred = rawQuotes.filter((q) => ALLOWED_SEARCH_TYPES.has(q.quoteType));
+        return (preferred.length > 0 ? preferred : rawQuotes).slice(0, 8);
+      } catch {
+        return [];
+      }
+    },
+    { shouldCache: (arr) => arr.length > 0 },
+  );
+  return value;
 }
 
 const FACTOR_PROXY_SYMBOLS = ['SPY', 'IWM', 'IWB', 'IVE', 'IVW', 'MTUM', 'QUAL', 'USMV'] as const;
@@ -1360,6 +1376,1017 @@ export async function fetchLiveQuotesBatch(rawSymbols: string[]): Promise<LiveTi
   }
 
   return ticks;
+}
+
+function sampleStd(values: number[]): number | null {
+  if (values.length < 2) return null;
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) sum += values[i];
+  const mean = sum / values.length;
+  let ss = 0;
+  for (let i = 0; i < values.length; i++) {
+    const d = values[i] - mean;
+    ss += d * d;
+  }
+  return Math.sqrt(ss / (values.length - 1));
+}
+
+async function fetchSingleWatchlistItem(sym: string): Promise<{ item: WatchlistItem; cached: boolean } | null> {
+  const cacheKey = `watchlist:item:${sym}`;
+  const { value, cacheStatus } = await marketCache.getOrFetch<WatchlistItem | null>(
+    cacheKey,
+    60_000,
+    async () => {
+      try {
+        const period1 = new Date(Date.now() - 85 * 86_400_000);
+        const ch = await yf.chart(sym, { period1, interval: '1d' });
+        const meta = ch.meta ?? {};
+        const closes: number[] = [];
+        for (const q of ch.quotes ?? []) {
+          if (q && typeof q.close === 'number' && Number.isFinite(q.close) && q.close > 0) {
+            closes.push(q.close);
+          }
+        }
+        if (closes.length === 0) return null;
+
+        const lastClose = closes[closes.length - 1];
+        const prevCloseBar = closes.length > 1 ? closes[closes.length - 2] : lastClose;
+        const metaPrice = toNum(meta.regularMarketPrice);
+        const price = metaPrice !== null && metaPrice > 0 ? metaPrice : lastClose;
+        const metaPrev = toNum(meta.chartPreviousClose ?? meta.previousClose);
+        const prevClose =
+          metaPrev !== null && metaPrev > 0 && Math.abs(price / metaPrev - 1) < 0.25 && closes.length <= 2
+            ? metaPrev
+            : prevCloseBar;
+        const change = price - prevClose;
+        const changePct = prevClose > 0 ? change / prevClose : 0;
+
+        const tailCloses = closes.slice(-46);
+        const rets: number[] = [];
+        for (let i = 1; i < tailCloses.length; i++) {
+          if (tailCloses[i - 1] > 0 && tailCloses[i] > 0) {
+            rets.push(Math.log(tailCloses[i] / tailCloses[i - 1]));
+          }
+        }
+
+        const sqrt252 = Math.sqrt(252);
+        const rv21Std = rets.length >= 10 ? sampleStd(rets.slice(-21)) : null;
+        const rv21 = rv21Std !== null ? rv21Std * sqrt252 : null;
+
+        const vol10 = rets.length >= 8 ? sampleStd(rets.slice(-10)) : null;
+        const vol45 = rets.length >= 15 ? sampleStd(rets.slice(-45)) : null;
+        let regimeState: 0 | 1 | 2 = 1;
+        if (vol10 !== null && vol45 !== null && vol45 > 1e-8) {
+          const ratio = vol10 / vol45;
+          if (ratio < 0.85) regimeState = 0;
+          else if (ratio > 1.25) regimeState = 2;
+          else regimeState = 1;
+        }
+
+        return {
+          symbol: meta.symbol || sym,
+          shortName: meta.shortName || meta.longName || sym,
+          price,
+          change,
+          changePct,
+          currency: meta.currency || 'USD',
+          sparkline: closes.slice(-20),
+          rv21,
+          regimeState,
+          provenance: 'LIVE',
+        };
+      } catch {
+        return null;
+      }
+    },
+    {
+      shouldCache: (v) => v !== null,
+      onHit: (cached) => (cached ? { ...cached, provenance: 'CACHED' } : null),
+    },
+  );
+  if (!value) return null;
+  return { item: value, cached: cacheStatus === 'HIT' };
+}
+
+/**
+ * Fetches batch watchlist quotes, 20-day sparklines, 21-day realized volatility,
+ * and 10d-vs-45d volatility regime indicators for up to 30 symbols.
+ */
+export async function fetchWatchlistBatch(rawSymbols: string[]): Promise<WatchlistResponse> {
+  const clean = Array.from(
+    new Set(rawSymbols.map((s) => sanitizeSymbol(s)).filter((s): s is string => s !== null)),
+  ).slice(0, 30);
+
+  if (clean.length === 0) {
+    return { items: [], provenance: 'LIVE', fetchedAt: new Date().toISOString() };
+  }
+
+  const batchKey = `watchlist:batch:${[...clean].sort().join(',')}`;
+  const { value, cacheStatus } = await marketCache.getOrFetch<WatchlistResponse>(
+    batchKey,
+    60_000,
+    async () => {
+      const results = await Promise.all(clean.map((sym) => fetchSingleWatchlistItem(sym)));
+      const items: WatchlistItem[] = [];
+      const errors: string[] = [];
+      let allCached = true;
+
+      for (let i = 0; i < clean.length; i++) {
+        const res = results[i];
+        if (res) {
+          items.push(res.item);
+          if (!res.cached) allCached = false;
+        } else {
+          errors.push(clean[i]);
+        }
+      }
+
+      return {
+        items,
+        provenance: items.length > 0 && allCached ? 'CACHED' : 'LIVE',
+        fetchedAt: new Date().toISOString(),
+        ...(errors.length > 0 ? { errors } : {}),
+      };
+    },
+    {
+      onHit: (cached) => ({
+        ...cached,
+        provenance: 'CACHED',
+        items: cached.items.map((it) => ({ ...it, provenance: 'CACHED' })),
+      }),
+    },
+  );
+
+  const orderMap = new Map(clean.map((s, idx) => [s, idx]));
+  const ordered = [...value.items].sort(
+    (a, b) => (orderMap.get(a.symbol) ?? 999) - (orderMap.get(b.symbol) ?? 999),
+  );
+  return {
+    ...value,
+    items: ordered,
+    provenance: cacheStatus === 'HIT' ? 'CACHED' : value.provenance,
+  };
+}
+
+export interface SignalsScanResponse {
+  snapshots: TickerSignalSnapshot[];
+  scannedAt: string;
+  stats: {
+    total: number;
+    succeeded: number;
+    optionsCovered: number;
+    failedSymbols: string[];
+  };
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx]);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
+/**
+ * Rate-limit-safe batch signal scanner (max 4 concurrent upstream fetches).
+ * Daily 1Y OHLCV histories are cached for 3m; nearest-expiry options chains for 5m.
+ */
+export async function fetchSignalsBatch(
+  rawSymbols: string[],
+  includeOptions = true,
+): Promise<SignalsScanResponse> {
+  const clean = Array.from(
+    new Set(rawSymbols.map((s) => sanitizeSymbol(s)).filter((s): s is string => s !== null)),
+  ).slice(0, 25);
+
+  if (clean.length === 0) {
+    return {
+      snapshots: [],
+      scannedAt: new Date().toISOString(),
+      stats: { total: 0, succeeded: 0, optionsCovered: 0, failedSymbols: [] },
+    };
+  }
+
+  const results = await runWithConcurrency(clean, 4, async (sym): Promise<TickerSignalSnapshot | null> => {
+    try {
+      const histKey = `signals:hist:${sym}`;
+      const { value: hist, cacheStatus: histCache } = await marketCache.getOrFetch(
+        histKey,
+        180_000,
+        async () => {
+          const period1 = new Date(Date.now() - 420 * 86_400_000);
+          const ch = await yf.chart(sym, { period1, interval: '1d' });
+          const dates: string[] = [];
+          const closes: number[] = [];
+          for (const q of ch.quotes ?? []) {
+            if (q && q.date instanceof Date && typeof q.close === 'number' && Number.isFinite(q.close) && q.close > 0) {
+              dates.push(q.date.toISOString().slice(0, 10));
+              closes.push(q.close);
+            }
+          }
+          const meta = ch.meta ?? {};
+          const metaPrice = toNum(meta.regularMarketPrice);
+          const metaPrev = toNum(meta.previousClose ?? meta.chartPreviousClose);
+          return {
+            shortName: meta.shortName || meta.longName || sym,
+            dates,
+            closes,
+            spotOverride: metaPrice !== null && metaPrice > 0 ? metaPrice : null,
+            prevCloseOverride: metaPrev !== null && metaPrev > 0 && dates.length <= 2 ? metaPrev : null,
+          };
+        },
+        { shouldCache: (v) => v.dates.length >= 25 },
+      );
+
+      if (hist.dates.length < 25) return null;
+
+      let optPayload: {
+        calls: OptionContract[];
+        puts: OptionContract[];
+        expiration: string;
+        riskFreeRate: number;
+        dividendYield: number;
+        spot?: number;
+      } | null = null;
+
+      // Skip options lookup for volatility/yield indices where Yahoo chains rarely exist
+      const skipOptions = sym.startsWith('^VIX') || sym === '^TNX' || sym === '^IRX' || sym.endsWith('=X');
+      if (includeOptions && !skipOptions) {
+        try {
+          const opt = await fetchOptions(sym);
+          if (opt && opt.hasOptions && opt.selectedExpiration && (opt.calls.length > 0 || opt.puts.length > 0)) {
+            optPayload = {
+              calls: opt.calls,
+              puts: opt.puts,
+              expiration: opt.selectedExpiration,
+              riskFreeRate: opt.riskFreeRate,
+              dividendYield: opt.dividendYield,
+              spot: opt.spot,
+            };
+          }
+        } catch {
+          optPayload = null;
+        }
+      }
+
+      return buildTickerSignalSnapshot({
+        symbol: sym,
+        shortName: hist.shortName,
+        dates: hist.dates,
+        closes: hist.closes,
+        spotOverride: hist.spotOverride,
+        prevCloseOverride: hist.prevCloseOverride,
+        provenance: histCache === 'HIT' ? 'CACHED' : 'LIVE',
+        options: optPayload,
+      });
+    } catch {
+      return null;
+    }
+  });
+
+  const snapshots: TickerSignalSnapshot[] = [];
+  const failedSymbols: string[] = [];
+  let optionsCovered = 0;
+
+  for (let i = 0; i < clean.length; i++) {
+    const snap = results[i];
+    if (snap) {
+      snapshots.push(snap);
+      if (snap.optionsAvailable) optionsCovered += 1;
+    } else {
+      failedSymbols.push(clean[i]);
+    }
+  }
+
+  return {
+    snapshots,
+    scannedAt: new Date().toISOString(),
+    stats: {
+      total: clean.length,
+      succeeded: snapshots.length,
+      optionsCovered,
+      failedSymbols,
+    },
+  };
+}
+
+/**
+ * Fetches US Treasury yield curve tenors (^IRX, ^FVX, ^TNX, ^TYX), credit ETFs (SHY, IEF, TLT, LQD, HYG),
+ * market benchmark (^GSPC), active equity closes, and corporate balance-sheet debt snapshot for Merton modeling.
+ * Cached for 15 minutes in the bounded server LRU cache.
+ */
+export async function fetchCreditData(symbol: string, range: Range): Promise<CreditApiResponse> {
+  const allowedRange: Range = range === '1y' || range === '2y' || range === '5y' || range === '10y' ? range : '2y';
+  const cacheKey = `credit:${symbol}:${allowedRange}`;
+  const { value } = await marketCache.getOrFetch<CreditApiResponse>(
+    cacheKey,
+    900_000,
+    async () => {
+      const period1 = rangeToStartDate(allowedRange, '1d');
+      const warnings: string[] = [];
+
+      const macroTickers = [
+        { key: 'irx', sym: '^IRX' },
+        { key: 'fvx', sym: '^FVX' },
+        { key: 'tnx', sym: '^TNX' },
+        { key: 'tyx', sym: '^TYX' },
+        { key: 'SHY', sym: 'SHY' },
+        { key: 'IEF', sym: 'IEF' },
+        { key: 'TLT', sym: 'TLT' },
+        { key: 'LQD', sym: 'LQD' },
+        { key: 'HYG', sym: 'HYG' },
+        { key: 'GSPC', sym: '^GSPC' },
+      ] as const;
+
+      const seriesMaps = new Map<string, Map<string, number>>();
+      let symShortName = symbol;
+      let symCurrency = 'USD';
+      let symQuoteType = 'EQUITY';
+      let lastSymbolPrice: number | null = null;
+      const symMap = new Map<string, number>();
+
+      const fetchOneChart = async (sym: string): Promise<{ map: Map<string, number>; last: number | null; shortName: string; currency: string; quoteType: string } | null> => {
+        try {
+          const ch = await yf.chart(sym, { period1, interval: '1d' });
+          const map = new Map<string, number>();
+          let last: number | null = null;
+          const isYield = sym.startsWith('^') && (sym === '^IRX' || sym === '^FVX' || sym === '^TNX' || sym === '^TYX');
+          for (const q of ch.quotes ?? []) {
+            if (!q?.date) continue;
+            const rawVal = !isYield && typeof q.adjclose === 'number' && q.adjclose > 0 ? q.adjclose : q.close;
+            if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal > 0) {
+              const dt = q.date.toISOString().slice(0, 10);
+              map.set(dt, rawVal);
+              last = rawVal;
+            }
+          }
+          return {
+            map,
+            last,
+            shortName: ch.meta?.shortName || sym,
+            currency: ch.meta?.currency || 'USD',
+            quoteType: String((ch.meta as Record<string, unknown> | undefined)?.instrumentType ?? 'EQUITY').toUpperCase(),
+          };
+        } catch {
+          return null;
+        }
+      };
+
+      // Fetch macro tickers + active symbol in parallel
+      const macroResults = await Promise.all(macroTickers.map((t) => fetchOneChart(t.sym)));
+      macroTickers.forEach((t, idx) => {
+        const res = macroResults[idx];
+        if (res && res.map.size > 0) {
+          seriesMaps.set(t.key, res.map);
+        } else {
+          warnings.push(`No chart series returned for ${t.sym}.`);
+        }
+      });
+
+      const activeRes = await fetchOneChart(symbol);
+      if (activeRes && activeRes.map.size > 0) {
+        activeRes.map.forEach((v, k) => symMap.set(k, v));
+        lastSymbolPrice = activeRes.last;
+        symShortName = activeRes.shortName;
+        symCurrency = activeRes.currency;
+        symQuoteType = activeRes.quoteType;
+      } else {
+        warnings.push(`No price series returned for ${symbol}.`);
+      }
+
+      // Align calendar to ^GSPC (fallback ^TNX or active symbol)
+      const calMap = seriesMaps.get('GSPC') ?? seriesMaps.get('tnx') ?? symMap;
+      const alignedDates = Array.from(calMap.keys()).sort();
+
+      const alignWithForwardFill = (m: Map<string, number> | undefined): (number | null)[] => {
+        if (!m || m.size === 0) return alignedDates.map(() => null);
+        const out: (number | null)[] = [];
+        let lastKnown: number | null = null;
+        for (const dt of alignedDates) {
+          const val = m.get(dt);
+          if (val !== undefined) {
+            lastKnown = val;
+            out.push(val);
+          } else {
+            out.push(lastKnown);
+          }
+        }
+        return out;
+      };
+
+      // Strict yield normalization guard on all 4 Treasury series
+      const yieldKeys = ['irx', 'fvx', 'tnx', 'tyx'] as const;
+      const yields = {
+        irx: normalizeYahooYieldSeries(alignWithForwardFill(seriesMaps.get('irx'))),
+        fvx: normalizeYahooYieldSeries(alignWithForwardFill(seriesMaps.get('fvx'))),
+        tnx: normalizeYahooYieldSeries(alignWithForwardFill(seriesMaps.get('tnx'))),
+        tyx: normalizeYahooYieldSeries(alignWithForwardFill(seriesMaps.get('tyx'))),
+      };
+      const yieldProvenance: Record<'irx' | 'fvx' | 'tnx' | 'tyx', ProvenanceStatus> = {
+        irx: yields.irx.some((v) => v !== null) ? 'LIVE' : 'ESTIMATED',
+        fvx: yields.fvx.some((v) => v !== null) ? 'LIVE' : 'ESTIMATED',
+        tnx: yields.tnx.some((v) => v !== null) ? 'LIVE' : 'ESTIMATED',
+        tyx: yields.tyx.some((v) => v !== null) ? 'LIVE' : 'ESTIMATED',
+      };
+      for (const k of yieldKeys) {
+        if (!seriesMaps.has(k)) {
+          warnings.push(`Missing live Treasury series for ${k.toUpperCase()}.`);
+        }
+      }
+
+      const etfCloses = {
+        SHY: alignWithForwardFill(seriesMaps.get('SHY')),
+        IEF: alignWithForwardFill(seriesMaps.get('IEF')),
+        TLT: alignWithForwardFill(seriesMaps.get('TLT')),
+        LQD: alignWithForwardFill(seriesMaps.get('LQD')),
+        HYG: alignWithForwardFill(seriesMaps.get('HYG')),
+        GSPC: alignWithForwardFill(seriesMaps.get('GSPC')),
+      };
+      const symbolCloses = alignWithForwardFill(symMap);
+
+      // Extract corporate balance sheet snapshot for Merton (1974) / KMV modeling
+      const isIndexLike = symbol.startsWith('^') || symbol.endsWith('=X') || symbol.endsWith('=F');
+      let marketCap: number | null = null;
+      let sharesOutstanding: number | null = null;
+      let totalDebt: number | null = null;
+      let shortTermDebt: number | null = null;
+      let longTermDebt: number | null = null;
+      let totalCash: number | null = null;
+      let ebitda: number | null = null;
+      let interestExpense: number | null = null;
+      let quoteType = symQuoteType;
+      let bsProvenance: ProvenanceStatus = 'ESTIMATED';
+
+      if (!isIndexLike) {
+        try {
+          const qs = await yf.quoteSummary(symbol, {
+            modules: ['price', 'financialData', 'defaultKeyStatistics'],
+          });
+          const p = (qs.price ?? {}) as Record<string, unknown>;
+          const fd = (qs.financialData ?? {}) as Record<string, unknown>;
+          const ks = (qs.defaultKeyStatistics ?? {}) as Record<string, unknown>;
+
+          if (typeof p.quoteType === 'string' && p.quoteType) quoteType = p.quoteType.toUpperCase();
+          if (typeof p.shortName === 'string' && p.shortName) symShortName = p.shortName;
+          if (typeof p.currency === 'string' && p.currency) symCurrency = p.currency;
+
+          marketCap = toNum(p.marketCap) ?? toNum(ks.enterpriseValue);
+          sharesOutstanding = toNum(ks.sharesOutstanding);
+          totalDebt = toNum(fd.totalDebt);
+          totalCash = toNum(fd.totalCash);
+          ebitda = toNum(fd.ebitda);
+          bsProvenance = 'LIVE';
+        } catch {
+          warnings.push(`quoteSummary unavailable for ${symbol}.`);
+        }
+
+        const isEtf = quoteType === 'ETF' || quoteType === 'INDEX' || quoteType === 'MUTUALFUND' || quoteType === 'CURRENCY';
+        if (!isEtf) {
+          try {
+            const ftsStart = new Date();
+            ftsStart.setFullYear(ftsStart.getFullYear() - 2);
+            const fts = await yf.fundamentalsTimeSeries(symbol, {
+              period1: ftsStart,
+              type: 'quarterly',
+              module: 'all',
+            });
+            const rows = Array.isArray(fts) ? fts : [];
+            for (let i = rows.length - 1; i >= 0; i--) {
+              const rec = rows[i] as Record<string, unknown>;
+              if (shortTermDebt === null) {
+                shortTermDebt =
+                  toNum(rec.currentDebt) ??
+                  toNum(rec.currentDebtAndCapitalLeaseObligation) ??
+                  toNum(rec.commercialPaper);
+              }
+              if (longTermDebt === null) {
+                longTermDebt =
+                  toNum(rec.longTermDebt) ??
+                  toNum(rec.longTermDebtAndCapitalLeaseObligation);
+              }
+              if (totalDebt === null) {
+                totalDebt = toNum(rec.totalDebt);
+              }
+              if (interestExpense === null) {
+                const ie = toNum(rec.interestExpense) ?? toNum(rec.interestExpenseNonOperating);
+                if (ie !== null) interestExpense = Math.abs(ie);
+              }
+              if (shortTermDebt !== null && longTermDebt !== null) break;
+            }
+          } catch {
+            // Fall back cleanly to totalDebt heuristic
+          }
+        }
+      }
+
+      const isIndexOrEtf =
+        isIndexLike ||
+        quoteType === 'ETF' ||
+        quoteType === 'INDEX' ||
+        quoteType === 'MUTUALFUND' ||
+        quoteType === 'CURRENCY';
+
+      let kmvDefaultBarrier: number | null = null;
+      let barrierEstimated = false;
+
+      if (!isIndexOrEtf) {
+        if (shortTermDebt !== null || longTermDebt !== null) {
+          const st = Math.max(0, shortTermDebt ?? 0);
+          const lt = Math.max(0, longTermDebt ?? 0);
+          kmvDefaultBarrier = st + 0.5 * lt;
+          barrierEstimated = shortTermDebt === null || longTermDebt === null;
+        } else if (totalDebt !== null && totalDebt > 0) {
+          kmvDefaultBarrier = 0.75 * totalDebt;
+          barrierEstimated = true;
+        }
+      }
+
+      const hasCorporateDebt = !isIndexOrEtf && kmvDefaultBarrier !== null && kmvDefaultBarrier > 0;
+      const interestCoverage =
+        ebitda !== null && interestExpense !== null && interestExpense > 0
+          ? ebitda / interestExpense
+          : null;
+
+      const balanceSheet: CreditBalanceSheetSnapshot = {
+        symbol,
+        shortName: symShortName,
+        currency: symCurrency,
+        quoteType,
+        marketCap,
+        sharesOutstanding,
+        totalDebt,
+        shortTermDebt,
+        longTermDebt,
+        kmvDefaultBarrier,
+        barrierEstimated,
+        totalCash,
+        ebitda,
+        interestExpense,
+        interestCoverage,
+        isIndexOrEtf,
+        hasCorporateDebt,
+        provenance: isIndexOrEtf ? 'LIVE' : bsProvenance,
+      };
+
+      const result: CreditApiResponse = {
+        symbol,
+        range: allowedRange,
+        alignedDates,
+        yields,
+        yieldProvenance,
+        etfCloses,
+        symbolCloses,
+        lastSymbolPrice,
+        balanceSheet,
+        provenance: 'LIVE',
+        fetchedAt: new Date().toISOString(),
+        warnings: warnings.length > 0 ? warnings : undefined,
+      };
+
+      return result;
+    },
+    { onHit: (cached) => ({ ...cached, provenance: 'CACHED' }) },
+  );
+  return value;
+}
+
+export interface ScanChunkResponse {
+  rows: ScanRow[];
+  failedSymbols: string[];
+  benchmark: string;
+  scannedAt: string;
+}
+
+/**
+ * Progressive chunked full-universe quantitative screener fetcher (max 20 symbols/chunk).
+ * Caches benchmark returns for 10 min, enforces concurrency cap 4, isolates per-symbol errors,
+ * and skips Yahoo options chain lookups on .NS / .BO / index symbols.
+ */
+export async function fetchUniverseScanChunk(params: {
+  symbols: string[];
+  benchmark?: string;
+  universeId?: UniverseId;
+  includeOptions?: boolean;
+}): Promise<ScanChunkResponse> {
+  const cleanSymbols = Array.from(
+    new Set(params.symbols.map((s) => sanitizeSymbol(s)).filter((s): s is string => s !== null)),
+  ).slice(0, 20);
+  const benchmark = sanitizeSymbol(params.benchmark ?? '^GSPC') ?? '^GSPC';
+  const includeOptions = Boolean(params.includeOptions);
+  const sectorMap = params.universeId ? getSectorLookup(params.universeId) : new Map<string, string>();
+
+  if (cleanSymbols.length === 0) {
+    return {
+      rows: [],
+      failedSymbols: [],
+      benchmark,
+      scannedAt: new Date().toISOString(),
+    };
+  }
+
+  // Fetch & cache benchmark daily close map for 10 minutes
+  const { value: bmData } = await marketCache.getOrFetch<{ map: Map<string, number> }>(
+    `scan:bm:${benchmark}`,
+    600_000,
+    async () => {
+      try {
+        const period1 = new Date(Date.now() - 450 * 86_400_000);
+        const ch = await yf.chart(benchmark, { period1, interval: '1d' });
+        const map = new Map<string, number>();
+        for (const q of ch.quotes ?? []) {
+          if (!q?.date) continue;
+          const val = typeof q.adjclose === 'number' && q.adjclose > 0 ? q.adjclose : q.close;
+          if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+            map.set(q.date.toISOString().slice(0, 10), val);
+          }
+        }
+        return { map };
+      } catch {
+        return { map: new Map<string, number>() };
+      }
+    },
+    { shouldCache: (v) => v.map.size >= 25 },
+  );
+
+  const bmReturnsByDate = new Map<string, number>();
+  {
+    const bmDates = Array.from(bmData.map.keys()).sort();
+    for (let i = 1; i < bmDates.length; i++) {
+      const p0 = bmData.map.get(bmDates[i - 1])!;
+      const p1 = bmData.map.get(bmDates[i])!;
+      if (p0 > 0 && p1 > 0) {
+        bmReturnsByDate.set(bmDates[i], Math.log(p1 / p0));
+      }
+    }
+  }
+
+  const results = await runWithConcurrency(cleanSymbols, 4, async (sym): Promise<ScanRow | null> => {
+    try {
+      const cacheKey = `scan:sym:${sym}`;
+      const { value: hist, cacheStatus } = await marketCache.getOrFetch<{
+        dates: string[];
+        closes: number[];
+        volumes: number[];
+        high52: number | null;
+        spotOverride: number | null;
+      }>(
+        cacheKey,
+        300_000,
+        async () => {
+          const period1 = new Date(Date.now() - 450 * 86_400_000);
+          const ch = await yf.chart(sym, { period1, interval: '1d' });
+          const dates: string[] = [];
+          const closes: number[] = [];
+          const volumes: number[] = [];
+          let maxClose = 0;
+          for (const q of ch.quotes ?? []) {
+            if (!q?.date) continue;
+            const val = typeof q.adjclose === 'number' && q.adjclose > 0 ? q.adjclose : q.close;
+            if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+              dates.push(q.date.toISOString().slice(0, 10));
+              closes.push(val);
+              volumes.push(typeof q.volume === 'number' && Number.isFinite(q.volume) && q.volume >= 0 ? q.volume : 0);
+              if (val > maxClose) maxClose = val;
+            }
+          }
+          const meta52 = toNum(ch.meta?.fiftyTwoWeekHigh);
+          const metaSpot = toNum(ch.meta?.regularMarketPrice);
+          return {
+            dates,
+            closes,
+            volumes,
+            high52: meta52 && meta52 > 0 ? meta52 : maxClose > 0 ? maxClose : null,
+            spotOverride: metaSpot && metaSpot > 0 ? metaSpot : null,
+          };
+        },
+        { shouldCache: (v) => v.dates.length >= 25 },
+      );
+
+      const n = hist.closes.length;
+      if (n < 25) return null;
+
+      const closes = hist.closes;
+      const dates = hist.dates;
+      const volumes = hist.volumes;
+      const last = hist.spotOverride ?? closes[n - 1];
+      const prev = closes[n - 2];
+      const chg1d = prev > 0 ? closes[n - 1] / prev - 1 : null;
+      const ret21d = n > 21 && closes[n - 22] > 0 ? closes[n - 1] / closes[n - 22] - 1 : null;
+      const ret63d = n > 63 && closes[n - 64] > 0 ? closes[n - 1] / closes[n - 64] - 1 : null;
+      const mom12_1 =
+        n > 230 && closes[n - 22] > 0 && closes[Math.max(0, n - 252)] > 0
+          ? closes[n - 22] / closes[Math.max(0, n - 252)] - 1
+          : null;
+
+      const trailing252 = closes.slice(-252);
+      const peak52 = Math.max(hist.high52 ?? 0, ...trailing252);
+      const dist52wHigh = peak52 > 0 ? last / peak52 - 1 : null;
+
+      let aboveSma50: boolean | null = null;
+      if (n >= 50) {
+        let sum = 0;
+        for (let i = n - 50; i < n; i++) sum += closes[i];
+        aboveSma50 = closes[n - 1] > sum / 50;
+      }
+
+      let maxDd1y: number | null = null;
+      if (trailing252.length >= 5) {
+        let peak = trailing252[0];
+        let worst = 0;
+        for (const p of trailing252) {
+          if (p > peak) peak = p;
+          if (peak > 0) {
+            const dd = (p - peak) / peak;
+            if (dd < worst) worst = dd;
+          }
+        }
+        maxDd1y = worst;
+      }
+
+      const logRets: number[] = [];
+      for (let i = 1; i < n; i++) {
+        logRets.push(closes[i - 1] > 0 && closes[i] > 0 ? Math.log(closes[i] / closes[i - 1]) : 0);
+      }
+
+      const rv21Series = closeToCloseVol(closes, 21);
+      const rv63Series = closeToCloseVol(closes, 63);
+      const rv21 = rv21Series[rv21Series.length - 1] ?? null;
+      const rv63 = rv63Series[rv63Series.length - 1] ?? null;
+      const regRes = classifyVolatilityRegimes(rv21Series);
+      const regime = regRes.regimes[regRes.regimes.length - 1] ?? null;
+      const prevRegime = regRes.regimes.length >= 2 ? regRes.regimes[regRes.regimes.length - 2] ?? null : null;
+      const regimeFlipped = regime !== null && prevRegime !== null && regime !== prevRegime;
+
+      let garchVol: number | null = null;
+      if (logRets.length >= 40) {
+        try {
+          const gFit = fitGarch11(logRets.slice(-252));
+          const lastG = gFit.series[gFit.series.length - 1];
+          garchVol = typeof lastG === 'number' && Number.isFinite(lastG) ? lastG : gFit.unconditionalVol;
+        } catch {
+          garchVol = null;
+        }
+      }
+
+      let var99: number | null = null;
+      let var99Breach = false;
+      if (logRets.length >= 30) {
+        const trainRets = logRets.slice(Math.max(0, logRets.length - 251), logRets.length - 1);
+        const varRes = computeVaRComparison(trainRets, 0.99);
+        const v99 = varRes.evtVaR > 0 ? varRes.evtVaR : varRes.historicalVaR;
+        if (Number.isFinite(v99) && v99 > 0) {
+          var99 = v99;
+          var99Breach = -logRets[logRets.length - 1] > v99;
+        }
+      }
+
+      let amihudZ: number | null = null;
+      if (n >= 60) {
+        const illiq: number[] = [];
+        for (let i = Math.max(1, n - 126); i < n; i++) {
+          const dv = closes[i] * volumes[i];
+          const rAbs = Math.abs(logRets[i - 1] ?? 0);
+          if (dv > 0 && Number.isFinite(rAbs)) {
+            illiq.push(rAbs / dv);
+          }
+        }
+        if (illiq.length >= 30) {
+          const recent = illiq.slice(-21);
+          const muRec = recent.reduce((a, b) => a + b, 0) / recent.length;
+          const muAll = illiq.reduce((a, b) => a + b, 0) / illiq.length;
+          const varAll = illiq.reduce((a, b) => a + (b - muAll) * (b - muAll), 0) / Math.max(1, illiq.length - 1);
+          const sdAll = Math.sqrt(varAll);
+          if (sdAll > 1e-24) {
+            amihudZ = Math.max(-5, Math.min(5, (muRec - muAll) / sdAll));
+          }
+        }
+      }
+
+      let beta63: number | null = null;
+      let resMomRaw: number | null = null;
+      let ivol: number | null = null;
+      if (bmReturnsByDate.size >= 25) {
+        const alignedAsset: (number | null)[] = [];
+        const alignedBm: (number | null)[] = [];
+        for (let i = 1; i < n; i++) {
+          const br = bmReturnsByDate.get(dates[i]);
+          if (br !== undefined) {
+            alignedAsset.push(logRets[i - 1]);
+            alignedBm.push(br);
+          }
+        }
+        if (alignedAsset.length >= 45) {
+          const betaRes = computeRollingBetaAlpha(
+            alignedAsset,
+            alignedBm,
+            Math.min(63, Math.floor(alignedAsset.length * 0.7)),
+          );
+          const lastB = betaRes.beta[betaRes.beta.length - 1];
+          if (typeof lastB === 'number' && Number.isFinite(lastB)) {
+            beta63 = lastB;
+          }
+          const bUse = beta63 ?? 1.0;
+          const tailLen = Math.min(126, alignedAsset.length);
+          const resArr: number[] = [];
+          for (let j = alignedAsset.length - tailLen; j < alignedAsset.length; j++) {
+            const a = alignedAsset[j];
+            const b = alignedBm[j];
+            if (a !== null && b !== null) resArr.push(a - bUse * b);
+          }
+          if (resArr.length >= 25) {
+            const sumRes = resArr.reduce((s, x) => s + x, 0);
+            const muRes = sumRes / resArr.length;
+            const varRes = resArr.reduce((s, x) => s + (x - muRes) * (x - muRes), 0) / Math.max(1, resArr.length - 1);
+            const sdDaily = Math.sqrt(varRes);
+            ivol = sdDaily * Math.sqrt(252);
+            resMomRaw = sdDaily > 1e-8 ? sumRes / (sdDaily * Math.sqrt(resArr.length)) : null;
+          }
+        }
+      }
+
+      let atmIv: number | null = null;
+      let vrp: number | null = null;
+      let zeroGammaDistPct: number | null = null;
+      let optionsAvailable = false;
+      const skipOptions =
+        !includeOptions || sym.endsWith('.NS') || sym.endsWith('.BO') || sym.startsWith('^') || sym.endsWith('=X');
+      if (!skipOptions) {
+        try {
+          const opt = await fetchOptions(sym);
+          if (opt && opt.hasOptions && opt.selectedExpiration && (opt.calls.length > 0 || opt.puts.length > 0)) {
+            const T = timeToExpiryYears(opt.selectedExpiration);
+            const gex = computeGEXAndSkew(opt.calls, opt.puts, opt.spot || last, T, opt.riskFreeRate, opt.dividendYield);
+            optionsAvailable = true;
+            if (Number.isFinite(gex.atmIV) && gex.atmIV > 0) {
+              atmIv = gex.atmIV;
+              if (rv21 !== null && Number.isFinite(rv21)) {
+                vrp = (atmIv - rv21) * 100;
+              }
+            }
+            if (gex.zeroGammaFlip !== null && gex.zeroGammaFlip > 0 && last > 0) {
+              zeroGammaDistPct = (last - gex.zeroGammaFlip) / last;
+            }
+          }
+        } catch {
+          optionsAvailable = false;
+        }
+      }
+
+      const sparkline = closes.slice(-20);
+      const sector = sectorMap.get(sym) ?? (sym.endsWith('.NS') ? 'India Equity' : 'Global Equity');
+
+      return {
+        symbol: sym,
+        sector,
+        last,
+        chg1d,
+        ret21d,
+        ret63d,
+        mom12_1,
+        dist52wHigh,
+        aboveSma50,
+        rv21,
+        rv63,
+        garchVol,
+        regime,
+        regimeFlipped,
+        var99,
+        var99Breach,
+        maxDd1y,
+        amihudZ,
+        beta63,
+        resMomRaw,
+        ivol,
+        atmIv,
+        vrp,
+        zeroGammaDistPct,
+        optionsAvailable,
+        sparkline,
+        provenance: cacheStatus === 'HIT' ? 'CACHED' : 'LIVE',
+      };
+    } catch {
+      return null;
+    }
+  });
+
+  const rows: ScanRow[] = [];
+  const failedSymbols: string[] = [];
+  for (let i = 0; i < cleanSymbols.length; i++) {
+    const r = results[i];
+    if (r) rows.push(r);
+    else failedSymbols.push(cleanSymbols[i]);
+  }
+
+  return {
+    rows,
+    failedSymbols,
+    benchmark,
+    scannedAt: new Date().toISOString(),
+  };
+}
+
+export interface BlotterMtmRequestItem {
+  symbol: string;
+  fromDate: string; // YYYY-MM-DD
+}
+
+export interface BlotterMtmSymbolResult {
+  symbol: string;
+  currency: string;
+  latestPrice: number | null;
+  latestDate: string | null;
+  bars: { time: string; high: number; low: number; close: number }[];
+  provenance: 'LIVE' | 'CACHED' | 'ESTIMATED';
+}
+
+function chooseRangeForDate(fromDate: string): Range {
+  const ts = Date.parse(fromDate.slice(0, 10) + 'T00:00:00Z');
+  if (!Number.isFinite(ts)) return '2y';
+  const ageDays = (Date.now() - ts) / 86_400_000;
+  if (ageDays <= 170) return '6mo';
+  if (ageDays <= 350) return '1y';
+  if (ageDays <= 700) return '2y';
+  if (ageDays <= 1800) return '5y';
+  return '10y';
+}
+
+export async function fetchBlotterMtm(
+  requests: BlotterMtmRequestItem[],
+): Promise<{ items: Record<string, BlotterMtmSymbolResult>; failedSymbols: string[]; fetchedAt: string }> {
+  // Deduplicate symbols keeping earliest fromDate per symbol, cap at 30 unique symbols
+  const earliestBySymbol = new Map<string, string>();
+  for (const r of requests) {
+    const sym = sanitizeSymbol(r.symbol);
+    if (!sym) continue;
+    const d = typeof r.fromDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.fromDate) ? r.fromDate : '2024-01-01';
+    const prev = earliestBySymbol.get(sym);
+    if (!prev || d < prev) earliestBySymbol.set(sym, d);
+  }
+
+  const entries = Array.from(earliestBySymbol.entries()).slice(0, 30);
+  const items: Record<string, BlotterMtmSymbolResult> = {};
+  const failedSymbols: string[] = [];
+
+  const results = await runWithConcurrency(entries, 4, async ([sym, fromDate]) => {
+    try {
+      const range = chooseRangeForDate(fromDate);
+      const cacheKey = `blotter_mtm:${sym}:${range}`;
+      const { value: hist, cacheStatus } = await marketCache.getOrFetch<HistoryResponse>(
+        cacheKey,
+        300_000, // 5 min TTL
+        () => fetchHistory(sym, range, '1d'),
+      );
+      const filteredBars = (hist.bars ?? [])
+        .filter((b) => b.time.slice(0, 10) >= fromDate && Number.isFinite(b.high) && Number.isFinite(b.low) && Number.isFinite(b.close))
+        .map((b) => ({
+          time: b.time.slice(0, 10),
+          high: b.high,
+          low: b.low,
+          close: b.splitAdjClose > 0 ? b.splitAdjClose : b.close,
+        }));
+      const lastBar = hist.bars?.at(-1);
+      const latestPrice =
+        Number.isFinite(hist.meta?.regularMarketPrice) && hist.meta.regularMarketPrice > 0
+          ? hist.meta.regularMarketPrice
+          : lastBar && lastBar.splitAdjClose > 0
+            ? lastBar.splitAdjClose
+            : null;
+      return {
+        sym,
+        payload: {
+          symbol: sym,
+          currency: hist.meta?.currency || 'USD',
+          latestPrice,
+          latestDate: lastBar?.time?.slice(0, 10) ?? null,
+          bars: filteredBars,
+          provenance: cacheStatus === 'HIT' ? 'CACHED' : hist.provenance,
+        } satisfies BlotterMtmSymbolResult,
+      };
+    } catch {
+      return { sym, payload: null };
+    }
+  });
+
+  for (const r of results) {
+    if (r.payload) items[r.sym] = r.payload;
+    else failedSymbols.push(r.sym);
+  }
+
+  return {
+    items,
+    failedSymbols,
+    fetchedAt: new Date().toISOString(),
+  };
 }
 
 

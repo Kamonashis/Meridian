@@ -85,23 +85,23 @@ export function solveImpliedVolatility(
 
   // Newton-Raphson fast path
   let vol = 0.3;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 50; i++) {
     const g = blackScholesGreeks(type, S, K, T, r, vol, q);
     const diff = g.price - marketPrice;
-    if (Math.abs(diff) < 1e-5) return Math.max(0.01, Math.min(4.0, vol));
-    if (g.vega < 1e-6) break;
+    if (Math.abs(diff) < 1e-10) return Math.max(0.005, Math.min(5.0, vol));
+    if (g.vega < 1e-12) break;
     const next = vol - diff / g.vega;
     if (next <= 0.005 || next >= 5.0) break;
     vol = next;
   }
 
-  // Bisection fallback
+  // Bisection fallback (tight tolerance for deep-ITM / low-vol options)
   let lo = 0.005;
-  let hi = 4.0;
-  for (let i = 0; i < 45; i++) {
+  let hi = 5.0;
+  for (let i = 0; i < 80; i++) {
     const mid = 0.5 * (lo + hi);
     const price = blackScholesGreeks(type, S, K, T, r, mid, q).price;
-    if (Math.abs(price - marketPrice) < 1e-4) return mid;
+    if (Math.abs(price - marketPrice) < 1e-11 || hi - lo < 1e-8) return mid;
     if (price < marketPrice) lo = mid;
     else hi = mid;
   }

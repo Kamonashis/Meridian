@@ -1,5 +1,6 @@
 import { createStore } from 'zustand/vanilla';
 import type {
+  CreditApiResponse,
   FactorsResponse,
   FundamentalsResponse,
   HistoryResponse,
@@ -20,6 +21,42 @@ import type {
 import { applyTickToHistory, computeTickFlash } from '../lib/quant/liveTicks';
 import { CANONICAL_CRISES } from '../lib/quant/stress';
 import { type StrategyLeg } from '../lib/quant/strategy';
+import {
+  convertStrategyLegsToHedgeLegs,
+  type HedgeLeg,
+  type HedgePresetKey,
+  type IvPathMode,
+  type RebalanceRuleId,
+  type SimulationDynamics,
+} from '../lib/quant/hedge';
+import type { PairBasis, PairEngineMode } from '../lib/quant/pairs';
+import {
+  ALLOC_BASKET_PRESETS,
+  type BlackLittermanView,
+  type HrpLinkage,
+  type OptimizerId,
+  type RebalanceCadence,
+  type ShrinkageTarget,
+} from '../lib/quant/allocation';
+import {
+  evaluateAlertRules,
+  type AlertRule,
+  type TickerSignalSnapshot,
+  type TriggeredAlert,
+} from '../lib/quant/signals';
+import { STARTER_SCRIPTS, type SavedScript } from '../lib/quant/script-engine';
+import { DEFAULT_SCRIPT_BACKTEST_CONFIG, type ScriptBacktestConfig } from '../lib/quant/script-backtest';
+import type { EnrichedScanRow } from '../lib/quant/screener';
+import type { UniverseId } from '../lib/data/universes';
+import {
+  SAMPLE_BLOTTER_TRADES,
+  regimeToLabel,
+  type BlotterTrade,
+  type FrozenEntrySnapshot,
+  type TradeAssetClass,
+  type TradeDirection,
+} from '../lib/quant/blotter';
+import { computeVaRComparison } from '../lib/quant/evt';
 import { measureQuant } from '../lib/diagnostics';
 import { computeLogReturns, computeRollingBetaAlpha, selectPriceSeries } from '../lib/quant/stats';
 import {
@@ -58,6 +95,141 @@ export function defaultFactorPeersFor(symbol: string): string[] {
     .filter((s) => s !== upper)
     .slice(0, 5);
 }
+
+export function defaultPairsLeg2For(symbol: string): string {
+  const upper = symbol.toUpperCase();
+  const map: Record<string, string> = {
+    NVDA: 'AMD',
+    AMD: 'NVDA',
+    AAPL: 'MSFT',
+    MSFT: 'GOOGL',
+    GOOGL: 'META',
+    META: 'AMZN',
+    AMZN: 'MSFT',
+    KO: 'PEP',
+    PEP: 'KO',
+    SPY: 'QQQ',
+    QQQ: 'SPY',
+    GLD: 'SLV',
+    SLV: 'GLD',
+    'HDFCBANK.NS': 'ICICIBANK.NS',
+    'ICICIBANK.NS': 'HDFCBANK.NS',
+    'TCS.NS': 'INFY.NS',
+    'INFY.NS': 'TCS.NS',
+    'RELIANCE.NS': 'ONGC.NS',
+    '^NSEI': 'RELIANCE.NS',
+    '^GSPC': 'QQQ',
+  };
+  if (map[upper]) return map[upper];
+  if (upper.endsWith('.NS') || upper.endsWith('.BO')) {
+    return upper === 'ICICIBANK.NS' ? 'HDFCBANK.NS' : 'ICICIBANK.NS';
+  }
+  return upper === 'QQQ' ? 'SPY' : 'QQQ';
+}
+
+export type HedgeMode = 'historical' | 'monte_carlo';
+
+export interface HedgeDraftStructure {
+  symbol: string;
+  legs: HedgeLeg[];
+  spot: number;
+  iv: number;
+  createdAt: number;
+}
+
+export interface HedgeWorkspaceConfig {
+  preset: HedgePresetKey;
+  mode: HedgeMode;
+  focusRule: RebalanceRuleId;
+  horizonDays: number;
+  entryIvPct: number;
+  realizedVolPct: number;
+  slippageBps: number;
+  fixedStepBars: 1 | 2 | 5;
+  deltaBand: number;
+  riskAversionGamma: number;
+  ivPathMode: IvPathMode;
+  spotVolBeta: number;
+  dynamics: SimulationDynamics;
+  mcPaths: 250 | 500 | 1000;
+}
+
+export const DEFAULT_HEDGE_CONFIG: HedgeWorkspaceConfig = {
+  preset: 'long_atm_straddle',
+  mode: 'historical',
+  focusRule: 'whalley_wilmott',
+  horizonDays: 21,
+  entryIvPct: 28,
+  realizedVolPct: 34,
+  slippageBps: 5,
+  fixedStepBars: 1,
+  deltaBand: 0.1,
+  riskAversionGamma: 0.05,
+  ivPathMode: 'constant',
+  spotVolBeta: -0.6,
+  dynamics: 'gbm',
+  mcPaths: 500,
+};
+
+export interface AllocWorkspaceConfig {
+  shrinkageTarget: ShrinkageTarget;
+  linkage: HrpLinkage;
+  maxWeightCap: number;
+  selectedOptimizer: OptimizerId;
+  blViews: BlackLittermanView[];
+  blRiskAversion: number;
+  blTau: number;
+  wfWindowDays: 126 | 252;
+  wfCadence: RebalanceCadence;
+  wfCostBps: number;
+  capitalNotional: number;
+  stressExportMode: 'replace' | 'append';
+}
+
+export const DEFAULT_ALLOC_BASKET: string[] = [...ALLOC_BASKET_PRESETS[0].symbols];
+
+export const DEFAULT_ALLOC_CONFIG: AllocWorkspaceConfig = {
+  shrinkageTarget: 'constant_corr',
+  linkage: 'single',
+  maxWeightCap: 0.4,
+  selectedOptimizer: 'hrp',
+  blViews: [],
+  blRiskAversion: 2.5,
+  blTau: 0.05,
+  wfWindowDays: 126,
+  wfCadence: 'monthly',
+  wfCostBps: 5,
+  capitalNotional: 100000,
+  stressExportMode: 'replace',
+};
+
+export interface CreditWorkspaceConfig {
+  horizonYears: 1 | 2 | 5;
+  volBasis: '63d' | '252d';
+  show3m: boolean;
+  show1y: boolean;
+  sandboxEnabled: boolean;
+  overrideEquity: number | null;
+  overrideDebt: number | null;
+  overrideVol: number | null;
+  equityShockPct: number;
+  volShockPts: number;
+  debtShockPct: number;
+}
+
+export const DEFAULT_CREDIT_CONFIG: CreditWorkspaceConfig = {
+  horizonYears: 1,
+  volBasis: '63d',
+  show3m: true,
+  show1y: true,
+  sandboxEnabled: false,
+  overrideEquity: null,
+  overrideDebt: null,
+  overrideVol: null,
+  equityShockPct: 0,
+  volShockPts: 0,
+  debtShockPct: 0,
+};
 
 export interface MarkovTransitionMatrix {
   counts: [[number, number, number], [number, number, number], [number, number, number]];
@@ -318,6 +490,73 @@ export interface QuantStoreState {
   // Non-blocking toast banner state
   toast: { message: string; tone: 'info' | 'success' | 'warn'; fallbackJson?: string } | null;
 
+  // Command Palette & Shortcut Help state
+  isCommandPaletteOpen: boolean;
+  isShortcutHelpOpen: boolean;
+  isDiagnosticsOpen: boolean;
+  recentCommands: string[];
+
+  // Docked Watchlist Rail state
+  isWatchlistOpen: boolean;
+  watchlistGroups: WatchlistGroup[];
+  activeWatchlistGroupId: string;
+  watchlistSort: WatchlistSort;
+
+  // Signals & Alerts Engine state
+  alertRules: AlertRule[];
+  alertFeed: TriggeredAlert[];
+  signalSnapshots: Record<string, TickerSignalSnapshot>;
+  alertConfig: AlertConfig;
+  alertScannerStatus: AlertScannerStatus;
+  criticalAlertToast: TriggeredAlert | null;
+
+  // Workspace 14 (HEDGE) & Workspace 15 (PAIRS) state
+  hedgeDraftStructure: HedgeDraftStructure | null;
+  hedgeConfig: HedgeWorkspaceConfig;
+
+  pairsLeg2: string;
+  pairsBasis: PairBasis;
+  pairsEngine: PairEngineMode;
+  pairsKalmanDelta: number;
+  pairsEntryZ: number;
+  pairsExitZ: number;
+  pairsStopZ: number;
+  pairsCostBps: number;
+  pairsLeg2History: HistoryResponse | null;
+  pairsLeg2Loading: boolean;
+  pairsLeg2Error: string | null;
+
+  // Workspace 16 (ALLOC) & Workspace 17 (CREDIT) state
+  allocBasket: string[];
+  allocConfig: AllocWorkspaceConfig;
+  allocData: MultiResponse | null;
+  allocLoading: boolean;
+  allocError: string | null;
+
+  creditConfig: CreditWorkspaceConfig;
+  creditData: CreditApiResponse | null;
+  creditLoading: boolean;
+  creditError: string | null;
+
+  // Workspace 18 (SCRIPT) & Workspace 19 (SCAN) state
+  savedScripts: SavedScript[];
+  activeScriptId: string;
+  scriptConfig: ScriptBacktestConfig;
+  scriptAlertDraft: { scriptId: string; formula: string; name: string } | null;
+
+  scanUniverse: UniverseId;
+  scanCustomSymbols: string[];
+  scanRows: EnrichedScanRow[];
+  scanAutoRunNonce: number;
+
+  // Workspace 20 (BLOTTER) & Quant Co-Pilot Drawer state
+  blotterTrades: BlotterTrade[];
+  pinnedCopilotMemo: PinnedCopilotMemo | null;
+  isCopilotOpen: boolean;
+  copilotWidth: 360 | 480;
+  copilotAutoMemoNonce: number;
+  logTradeDraft: LogTradeDraft | null;
+
   // Actions
   setSymbol: (sym: string) => void;
   setWorkspace: (ws: WorkspaceId) => void;
@@ -361,6 +600,97 @@ export interface QuantStoreState {
   setZoomWindow: (zw: { startIdx: number; endIdx: number }) => void;
   triggerReload: () => void;
   setToast: (toast: QuantStoreState['toast']) => void;
+  // Command Palette & Diagnostics actions
+  openCommandPalette: () => void;
+  closeCommandPalette: () => void;
+  toggleShortcutHelp: () => void;
+  setShortcutHelpOpen: (open: boolean) => void;
+  setDiagnosticsOpen: (open: boolean) => void;
+  recordCommand: (raw: string) => void;
+  // Watchlist Rail actions
+  toggleWatchlist: () => void;
+  setWatchlistOpen: (open: boolean) => void;
+  setActiveWatchlistGroup: (id: string) => void;
+  addSymbolToWatchlist: (symbol: string) => boolean;
+  removeSymbolFromWatchlist: (symbol: string) => void;
+  createWatchlistGroup: (name: string) => string | null;
+  deleteWatchlistGroup: (id: string) => void;
+  setWatchlistSort: (sort: WatchlistSort) => void;
+  // Signals & Alerts actions
+  runSignalScan: (symbolsOverride?: string[]) => Promise<TriggeredAlert[]>;
+  addAlertRule: (rule: Omit<AlertRule, 'id' | 'createdAt'>) => AlertRule;
+  updateAlertRule: (id: string, patch: Partial<Omit<AlertRule, 'id' | 'createdAt'>>) => void;
+  deleteAlertRule: (id: string) => void;
+  toggleAlertRule: (id: string) => void;
+  markAlertRead: (id: string) => void;
+  markAllAlertsRead: () => void;
+  acknowledgeAlert: (id: string) => void;
+  acknowledgeAllAlerts: () => void;
+  deleteAlert: (id: string) => void;
+  clearAcknowledgedAlerts: () => void;
+  clearAllAlerts: () => void;
+  setAlertConfig: (patch: Partial<AlertConfig>) => void;
+  dismissCriticalAlertToast: () => void;
+  // HEDGE & PAIRS actions
+  updateHedgeConfig: (patch: Partial<HedgeWorkspaceConfig>) => void;
+  sendStrategyToHedge: (symbol: string, legs: StrategyLeg[], spot: number, iv?: number) => number;
+  clearHedgeDraft: () => void;
+  setPairsLeg2: (sym: string) => void;
+  setPairsBasis: (basis: PairBasis) => void;
+  setPairsEngine: (engine: PairEngineMode) => void;
+  setPairsKalmanDelta: (delta: number) => void;
+  updatePairsBacktestConfig: (patch: { entryZ?: number; exitZ?: number; stopZ?: number; costBps?: number }) => void;
+  setPairsLeg2HistoryState: (h: HistoryResponse | null, loading: boolean, error?: string | null) => void;
+  sendPeerToPairs: (peerSym: string) => void;
+  // ALLOC & CREDIT actions
+  setAllocBasket: (symbols: string[]) => void;
+  updateAllocConfig: (patch: Partial<AllocWorkspaceConfig>) => void;
+  setAllocDataState: (data: MultiResponse | null, loading: boolean, error?: string | null) => void;
+  sendAllocationToStress: (
+    symbols: string[],
+    weights: number[],
+    lastPrices: number[],
+    notional?: number,
+    mode?: 'replace' | 'append',
+  ) => number;
+  updateCreditConfig: (patch: Partial<CreditWorkspaceConfig>) => void;
+  resetCreditShocks: () => void;
+  setCreditDataState: (data: CreditApiResponse | null, loading: boolean, error?: string | null) => void;
+  saveScript: (script: SavedScript) => void;
+  deleteScript: (id: string) => void;
+  setActiveScriptId: (id: string) => void;
+  updateScriptConfig: (patch: Partial<ScriptBacktestConfig>) => void;
+  setScriptAlertDraft: (draft: { scriptId: string; formula: string; name: string } | null) => void;
+  setScanUniverse: (u: UniverseId) => void;
+  setScanCustomSymbols: (syms: string[]) => void;
+  setScanRows: (rows: EnrichedScanRow[]) => void;
+  triggerScanRun: () => void;
+  // BLOTTER & Co-Pilot actions
+  addBlotterTrade: (trade: BlotterTrade) => void;
+  updateBlotterTrade: (id: string, patch: Partial<Omit<BlotterTrade, 'id' | 'entrySnapshot' | 'createdAt'>>) => void;
+  closeBlotterTrade: (id: string, exitPrice: number, exitDate: string, fees?: number) => void;
+  deleteBlotterTrade: (id: string) => void;
+  loadSampleBlotter: () => void;
+  clearBlotter: () => void;
+  setPinnedCopilotMemo: (memo: PinnedCopilotMemo | null) => void;
+  toggleCopilot: () => void;
+  setCopilotOpen: (open: boolean) => void;
+  setCopilotWidth: (width: 360 | 480) => void;
+  triggerCopilotMemo: () => void;
+  openLogTradeModal: (draft: LogTradeDraft) => void;
+  closeLogTradeModal: () => void;
+  attachCopilotNoteToTrade: (noteMarkdown: string) => string;
+  // Atomic compound navigation dispatch (single state update)
+  applyCompoundNav: (patch: {
+    symbol?: string;
+    workspace?: WorkspaceId;
+    range?: Range;
+    interval?: Interval;
+    pairsLeg2?: string;
+    allocBasket?: string[];
+    scanUniverse?: UniverseId;
+    autoRunScan?: boolean;
+  }) => void;
   applySnapshot: (patch: {
     symbol?: string;
     workspace?: WorkspaceId;
@@ -377,7 +707,445 @@ export interface QuantStoreState {
     activeCrisisId?: string;
     customCrisisWindow?: { start: string; end: string };
     portfolioPositions?: PortfolioPosition[];
+    alertRules?: AlertRule[];
+    pairsLeg2?: string;
+    pairsBasis?: PairBasis;
+    pairsEngine?: PairEngineMode;
+    pairsKalmanDelta?: number;
+    hedgeConfig?: Partial<HedgeWorkspaceConfig>;
+    allocBasket?: string[];
+    allocConfig?: Partial<AllocWorkspaceConfig>;
+    creditConfig?: Partial<CreditWorkspaceConfig>;
+    savedScripts?: SavedScript[];
+    activeScriptId?: string;
+    scanUniverse?: UniverseId;
+    blotterTrades?: BlotterTrade[];
+    pinnedCopilotMemo?: PinnedCopilotMemo | null;
   }) => void;
+}
+
+export interface AlertConfig {
+  autoScanMinutes: 0 | 5 | 15 | 30;
+  includeOptions: boolean;
+  muted: boolean;
+  browserNotifications: boolean;
+}
+
+export interface AlertScannerStatus {
+  isScanning: boolean;
+  lastScanAt: string | null;
+  lastError: string | null;
+  lastStats: {
+    total: number;
+    succeeded: number;
+    optionsCovered: number;
+    failedSymbols: string[];
+  } | null;
+}
+
+const ALERT_RULES_KEY = 'mq_alert_rules_v1';
+const ALERT_FEED_KEY = 'mq_alert_feed_v1';
+const ALERT_CONFIG_KEY = 'mq_alert_config_v1';
+const BLOTTER_TRADES_KEY = 'mq_blotter_trades_v1';
+const PINNED_COPILOT_MEMO_KEY = 'mq_pinned_copilot_memo_v1';
+
+export interface PinnedCopilotMemo {
+  content: string;
+  symbol: string;
+  workspace: WorkspaceId;
+  pinnedAt: string;
+  model?: string;
+}
+
+export interface LogTradeDraft {
+  symbol: string;
+  direction?: TradeDirection;
+  assetClass?: TradeAssetClass;
+  quantity?: number;
+  entryPrice?: number;
+  stopLossPrice?: number | null;
+  targetPrice?: number | null;
+  thesis?: string;
+  tags?: string[];
+  sourceWorkspace: WorkspaceId;
+  headlineNote?: string;
+  copilotMemo?: string;
+}
+
+function loadBlotterTrades(): BlotterTrade[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(BLOTTER_TRADES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.filter((t): t is BlotterTrade => {
+          if (!t || typeof t !== 'object') return false;
+          const r = t as Record<string, unknown>;
+          return typeof r.id === 'string' && typeof r.symbol === 'string' && typeof r.entryDate === 'string';
+        });
+      }
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return [];
+}
+
+function saveBlotterTrades(trades: BlotterTrade[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BLOTTER_TRADES_KEY, JSON.stringify(trades));
+  } catch {
+    // Ignore quota error
+  }
+}
+
+function loadPinnedCopilotMemo(): PinnedCopilotMemo | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(PINNED_COPILOT_MEMO_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PinnedCopilotMemo>;
+      if (parsed && typeof parsed.content === 'string' && parsed.content.trim().length > 0) {
+        return {
+          content: parsed.content,
+          symbol: typeof parsed.symbol === 'string' ? parsed.symbol : 'AAPL',
+          workspace: (parsed.workspace ?? 'TAPE') as WorkspaceId,
+          pinnedAt: typeof parsed.pinnedAt === 'string' ? parsed.pinnedAt : new Date().toISOString(),
+          model: typeof parsed.model === 'string' ? parsed.model : undefined,
+        };
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return null;
+}
+
+function savePinnedCopilotMemo(memo: PinnedCopilotMemo | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (memo) window.localStorage.setItem(PINNED_COPILOT_MEMO_KEY, JSON.stringify(memo));
+    else window.localStorage.removeItem(PINNED_COPILOT_MEMO_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+function lastFiniteVal(arr: (number | null | undefined)[] | undefined): number | null {
+  if (!arr) return null;
+  for (let i = arr.length - 1; i >= 0; i--) {
+    const v = arr[i];
+    if (typeof v === 'number' && Number.isFinite(v)) return v;
+  }
+  return null;
+}
+
+/**
+ * Captures an immutable Frozen Entry-State Snapshot directly from QuantStore telemetry
+ * at the moment a trade is logged. Never mutated after creation.
+ */
+export function captureFrozenSnapshot(
+  state: QuantStoreState,
+  sourceWorkspace: WorkspaceId,
+  headlineNote?: string,
+): FrozenEntrySnapshot {
+  const ctx = state.quantContext;
+  const optT = ctx?.optionsTelemetry ?? null;
+  const liveTick = state.liveTicks[state.symbol];
+  const lastBar = state.history?.bars?.at(-1);
+  const spot = liveTick?.price ?? state.history?.meta.regularMarketPrice ?? lastBar?.splitAdjClose ?? null;
+
+  let evtVar99Daily: number | null = null;
+  let evtEs99Daily: number | null = null;
+  if (ctx) {
+    try {
+      const cond = getConditionedReturns(ctx, state.seriesBasis, state.regimeFilter);
+      if (cond.values.length >= 30) {
+        const cmp = computeVaRComparison(cond.values, 0.99, 0.95);
+        evtVar99Daily = Number.isFinite(cmp.evtVaR) ? cmp.evtVaR : null;
+        evtEs99Daily = Number.isFinite(cmp.evtES) ? cmp.evtES : null;
+      }
+    } catch {
+      evtVar99Daily = null;
+      evtEs99Daily = null;
+    }
+  }
+
+  return {
+    capturedAt: new Date().toISOString(),
+    sourceWorkspace,
+    spot,
+    currency: state.history?.meta.currency ?? 'USD',
+    interval: state.interval,
+    range: state.range,
+    benchmark: state.benchmark,
+    regimeFilter: state.regimeFilter,
+    seriesBasis: state.seriesBasis,
+    regimeState: ctx?.latestRegime ?? null,
+    regimeLabel: regimeToLabel(ctx?.latestRegime ?? null),
+    rv21: lastFiniteVal(ctx?.rv21),
+    garchVol: lastFiniteVal(ctx?.garchVol),
+    harRvForecast: ctx?.harRvForecast ?? null,
+    atmIv: optT?.atmIV ?? null,
+    vrpVolPts: optT?.vrpVolPts ?? null,
+    zeroGammaFlip: optT?.zeroGammaFlip ?? null,
+    distToFlipPct: optT?.distToFlipPct ?? null,
+    skew25Delta: optT?.skew25Delta ?? null,
+    beta63: ctx?.latestBeta ?? null,
+    rSquared63: ctx?.latestR2 ?? null,
+    evtVar99Daily,
+    evtEs99Daily,
+    ...(headlineNote ? { headlineNote } : {}),
+  };
+}
+
+export const DEFAULT_ALERT_RULES: AlertRule[] = [
+  {
+    id: 'default_regime_stress',
+    name: 'Volatility Regime → Stress',
+    enabled: true,
+    scope: 'ACTIVE_WATCHLIST',
+    type: 'REGIME_FLIP',
+    params: { direction: 'TO_STRESS' },
+    severity: 'CRITICAL',
+    cooldownHours: 24,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'default_evt_var99',
+    name: '99% EVT-GPD Tail Breach',
+    enabled: true,
+    scope: 'ACTIVE_WATCHLIST',
+    type: 'VAR_BREACH',
+    params: { confidence: 0.99, estimator: 'EVT_GPD', escalateOnEsBreach: true },
+    severity: 'CRITICAL',
+    cooldownHours: 24,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'default_vrp_extreme',
+    name: 'VRP Rich / Inverted Extreme (+8v / -3v)',
+    enabled: true,
+    scope: 'ACTIVE_WATCHLIST',
+    type: 'VRP_EXTREME',
+    params: { direction: 'EITHER', upperVolPts: 8.0, lowerVolPts: -3.0 },
+    severity: 'WARNING',
+    cooldownHours: 12,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'default_zero_gamma_cross',
+    name: 'Zero-Gamma Flip Crossing',
+    enabled: true,
+    scope: 'ACTIVE_WATCHLIST',
+    type: 'ZERO_GAMMA_CROSS',
+    params: { direction: 'EITHER' },
+    severity: 'CRITICAL',
+    cooldownHours: 12,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
+const DEFAULT_ALERT_CONFIG: AlertConfig = {
+  autoScanMinutes: 15,
+  includeOptions: true,
+  muted: false,
+  browserNotifications: false,
+};
+
+function loadAlertRules(): AlertRule[] {
+  if (typeof window === 'undefined') return DEFAULT_ALERT_RULES;
+  try {
+    const raw = window.localStorage.getItem(ALERT_RULES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.filter((r): r is AlertRule => {
+          if (!r || typeof r !== 'object') return false;
+          const rec = r as Record<string, unknown>;
+          return typeof rec.id === 'string' && typeof rec.name === 'string' && typeof rec.type === 'string';
+        });
+      }
+    }
+  } catch {
+    // Fallback to defaults
+  }
+  return DEFAULT_ALERT_RULES;
+}
+
+function saveAlertRules(rules: AlertRule[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ALERT_RULES_KEY, JSON.stringify(rules));
+  } catch {
+    // Ignore
+  }
+}
+
+function loadAlertFeed(): TriggeredAlert[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(ALERT_FEED_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((a): a is TriggeredAlert => Boolean(a && typeof a === 'object' && typeof (a as Record<string, unknown>).id === 'string'))
+          .slice(0, 200);
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return [];
+}
+
+function saveAlertFeed(feed: TriggeredAlert[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ALERT_FEED_KEY, JSON.stringify(feed.slice(0, 200)));
+  } catch {
+    // Ignore
+  }
+}
+
+function loadAlertConfig(): AlertConfig {
+  if (typeof window === 'undefined') return DEFAULT_ALERT_CONFIG;
+  try {
+    const raw = window.localStorage.getItem(ALERT_CONFIG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AlertConfig>;
+      return {
+        autoScanMinutes: ([0, 5, 15, 30].includes(Number(parsed.autoScanMinutes))
+          ? Number(parsed.autoScanMinutes)
+          : 15) as AlertConfig['autoScanMinutes'],
+        includeOptions: typeof parsed.includeOptions === 'boolean' ? parsed.includeOptions : true,
+        muted: typeof parsed.muted === 'boolean' ? parsed.muted : false,
+        browserNotifications: typeof parsed.browserNotifications === 'boolean' ? parsed.browserNotifications : false,
+      };
+    }
+  } catch {
+    // Ignore
+  }
+  return DEFAULT_ALERT_CONFIG;
+}
+
+function saveAlertConfig(cfg: AlertConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ALERT_CONFIG_KEY, JSON.stringify(cfg));
+  } catch {
+    // Ignore
+  }
+}
+
+export interface WatchlistGroup {
+  id: string;
+  name: string;
+  symbols: string[];
+}
+
+export interface WatchlistSort {
+  key: 'MANUAL' | 'SYMBOL' | 'CHG' | 'VOL';
+  dir: 'ASC' | 'DESC';
+}
+
+const RECENT_COMMANDS_KEY = 'mq_recent_commands_v1';
+const WATCHLIST_GROUPS_KEY = 'mq_watchlist_groups_v1';
+const WATCHLIST_ACTIVE_KEY = 'mq_watchlist_active_v1';
+const WATCHLIST_OPEN_KEY = 'mq_watchlist_open_v1';
+
+export const DEFAULT_WATCHLIST_GROUPS: WatchlistGroup[] = [
+  {
+    id: 'core_us',
+    name: 'CORE US',
+    symbols: ['AAPL', 'NVDA', 'MSFT', 'AMZN', 'GOOGL', 'META', 'SPY', 'QQQ'],
+  },
+  {
+    id: 'india',
+    name: 'INDIA',
+    symbols: ['^NSEI', 'RELIANCE.NS', 'TCS.NS', 'HDFCBANK.NS', 'INFY.NS', 'ICICIBANK.NS'],
+  },
+  {
+    id: 'macro',
+    name: 'MACRO',
+    symbols: ['^GSPC', '^VIX', '^TNX', 'TLT', 'GLD', 'DX-Y.NYB', 'USDINR=X'],
+  },
+];
+
+function loadRecentCommands(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(RECENT_COMMANDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 12);
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return [];
+}
+
+function saveRecentCommands(list: string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(RECENT_COMMANDS_KEY, JSON.stringify(list.slice(0, 12)));
+  } catch {
+    // Ignore
+  }
+}
+
+function loadWatchlistGroups(): WatchlistGroup[] {
+  if (typeof window === 'undefined') return DEFAULT_WATCHLIST_GROUPS;
+  try {
+    const raw = window.localStorage.getItem(WATCHLIST_GROUPS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const valid = parsed.filter((g): g is WatchlistGroup => {
+          if (!g || typeof g !== 'object') return false;
+          const rec = g as Record<string, unknown>;
+          return typeof rec.id === 'string' && typeof rec.name === 'string' && Array.isArray(rec.symbols);
+        });
+        if (valid.length > 0) {
+          return valid.map((g) => ({
+            id: g.id,
+            name: g.name.slice(0, 16),
+            symbols: Array.from(new Set(g.symbols.filter((s): s is string => typeof s === 'string').map((s) => s.trim().toUpperCase()).filter(Boolean))).slice(0, 30),
+          }));
+        }
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return DEFAULT_WATCHLIST_GROUPS;
+}
+
+function saveWatchlistGroups(groups: WatchlistGroup[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(WATCHLIST_GROUPS_KEY, JSON.stringify(groups));
+  } catch {
+    // Ignore
+  }
+}
+
+function loadInitialWatchlistOpen(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.innerWidth < 1280) return false;
+  try {
+    const stored = window.localStorage.getItem(WATCHLIST_OPEN_KEY);
+    if (stored === 'false' || stored === '0') return false;
+    if (stored === 'true' || stored === '1') return true;
+  } catch {
+    // Ignore
+  }
+  return true;
 }
 
 const DEFAULT_XASSET_PEERS = ['^GSPC', 'QQQ', '^VIX', '^TNX', 'DX-Y.NYB'];
@@ -779,6 +1547,11 @@ export function createQuantStore() {
   const initialSymbol = readStored('mq_symbol', 'AAPL');
   const initialBenchmark = defaultBenchmarkFor(initialSymbol);
   const initialPortfolio = loadInitialPortfolio();
+  const initialGroups = loadWatchlistGroups();
+  const storedActiveGroup = readStored(WATCHLIST_ACTIVE_KEY, initialGroups[0]?.id ?? 'core_us');
+  const initialActiveGroupId = initialGroups.some((g) => g.id === storedActiveGroup)
+    ? storedActiveGroup
+    : (initialGroups[0]?.id ?? 'core_us');
   const defaultCrisis = CANONICAL_CRISES.find((c) => c.id === 'covid_2020') ?? CANONICAL_CRISES[0];
 
   return createStore<QuantStoreState>((set, get) => ({
@@ -836,15 +1609,125 @@ export function createQuantStore() {
     reloadNonce: 0,
     toast: null,
 
+    isCommandPaletteOpen: false,
+    isShortcutHelpOpen: false,
+    isDiagnosticsOpen: false,
+    recentCommands: loadRecentCommands(),
+
+    isWatchlistOpen: loadInitialWatchlistOpen(),
+    watchlistGroups: initialGroups,
+    activeWatchlistGroupId: initialActiveGroupId,
+    watchlistSort: { key: 'MANUAL', dir: 'ASC' },
+
+    alertRules: loadAlertRules(),
+    alertFeed: loadAlertFeed(),
+    signalSnapshots: {},
+    alertConfig: loadAlertConfig(),
+    alertScannerStatus: {
+      isScanning: false,
+      lastScanAt: null,
+      lastError: null,
+      lastStats: null,
+    },
+    criticalAlertToast: null,
+
+    hedgeDraftStructure: null,
+    hedgeConfig: { ...DEFAULT_HEDGE_CONFIG },
+
+    pairsLeg2: defaultPairsLeg2For(initialSymbol),
+    pairsBasis: 'log',
+    pairsEngine: 'kalman',
+    pairsKalmanDelta: 1e-4,
+    pairsEntryZ: 1.8,
+    pairsExitZ: 0.25,
+    pairsStopZ: 3.8,
+    pairsCostBps: 5,
+    pairsLeg2History: null,
+    pairsLeg2Loading: false,
+    pairsLeg2Error: null,
+
+    allocBasket: (() => {
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = window.localStorage.getItem('mq_alloc_basket_v1');
+          if (raw) {
+            const parsed = JSON.parse(raw) as unknown;
+            if (Array.isArray(parsed)) {
+              const cleaned = Array.from(
+                new Set(
+                  parsed
+                    .filter((x): x is string => typeof x === 'string')
+                    .map((s) => s.trim().toUpperCase())
+                    .filter(Boolean),
+                ),
+              ).slice(0, 15);
+              if (cleaned.length >= 3) return cleaned;
+            }
+          }
+        } catch {
+          // Ignore storage error
+        }
+      }
+      return [...DEFAULT_ALLOC_BASKET];
+    })(),
+    allocConfig: { ...DEFAULT_ALLOC_CONFIG },
+    allocData: null,
+    allocLoading: false,
+    allocError: null,
+
+    creditConfig: { ...DEFAULT_CREDIT_CONFIG },
+    creditData: null,
+    creditLoading: false,
+    creditError: null,
+
+    savedScripts: (() => {
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = window.localStorage.getItem('mq_saved_scripts_v1');
+          if (raw) {
+            const parsed = JSON.parse(raw) as SavedScript[];
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              const valid = parsed.filter(
+                (s) => s && typeof s.id === 'string' && typeof s.name === 'string' && typeof s.formula === 'string',
+              );
+              if (valid.length > 0) return valid;
+            }
+          }
+        } catch {
+          // Ignore storage error
+        }
+      }
+      return STARTER_SCRIPTS.map((s) => ({ ...s }));
+    })(),
+    activeScriptId: STARTER_SCRIPTS[0].id,
+    scriptConfig: { ...DEFAULT_SCRIPT_BACKTEST_CONFIG },
+    scriptAlertDraft: null,
+
+    scanUniverse: 'SP500_SECTORS',
+    scanCustomSymbols: ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'AMZN', 'META'],
+    scanRows: [],
+    scanAutoRunNonce: 0,
+
+    blotterTrades: loadBlotterTrades(),
+    pinnedCopilotMemo: loadPinnedCopilotMemo(),
+    isCopilotOpen: false,
+    copilotWidth: 360,
+    copilotAutoMemoNonce: 0,
+    logTradeDraft: null,
+
     setSymbol: (rawSym) => {
       const clean = rawSym.trim().toUpperCase();
       if (!clean) return;
       const nextBench = defaultBenchmarkFor(clean);
       const nextFactorPeers = defaultFactorPeersFor(clean);
+      const nextLeg2 = defaultPairsLeg2For(clean);
       set({
         symbol: clean,
         benchmark: nextBench,
         factorPeers: nextFactorPeers,
+        pairsLeg2: nextLeg2,
+        pairsLeg2History: null,
+        pairsLeg2Error: null,
         selectedExp: '',
         options: null,
         factors: null,
@@ -1218,6 +2101,675 @@ export function createQuantStore() {
     setZoomWindow: (zoomWindow) => set({ zoomWindow }),
     triggerReload: () => set((s) => ({ reloadNonce: s.reloadNonce + 1 })),
     setToast: (toast) => set({ toast }),
+
+    openCommandPalette: () => set({ isCommandPaletteOpen: true, isShortcutHelpOpen: false }),
+    closeCommandPalette: () => set({ isCommandPaletteOpen: false }),
+    toggleShortcutHelp: () =>
+      set((s) => ({
+        isShortcutHelpOpen: !s.isShortcutHelpOpen,
+        isCommandPaletteOpen: s.isShortcutHelpOpen ? s.isCommandPaletteOpen : false,
+      })),
+    setShortcutHelpOpen: (isShortcutHelpOpen) => set({ isShortcutHelpOpen }),
+    setDiagnosticsOpen: (isDiagnosticsOpen) => set({ isDiagnosticsOpen }),
+    recordCommand: (raw) => {
+      const cleaned = raw.trim().replace(/\s+/g, ' ').toUpperCase();
+      if (!cleaned) return;
+      const next = [cleaned, ...get().recentCommands.filter((c) => c !== cleaned)].slice(0, 12);
+      saveRecentCommands(next);
+      set({ recentCommands: next });
+    },
+
+    toggleWatchlist: () => {
+      const next = !get().isWatchlistOpen;
+      if (typeof window !== 'undefined' && window.innerWidth >= 1280) {
+        try {
+          window.localStorage.setItem(WATCHLIST_OPEN_KEY, String(next));
+        } catch {
+          // Ignore
+        }
+      }
+      set({ isWatchlistOpen: next });
+    },
+    setWatchlistOpen: (open) => {
+      if (typeof window !== 'undefined' && window.innerWidth >= 1280) {
+        try {
+          window.localStorage.setItem(WATCHLIST_OPEN_KEY, String(open));
+        } catch {
+          // Ignore
+        }
+      }
+      set({ isWatchlistOpen: open });
+    },
+    setActiveWatchlistGroup: (id) => {
+      const exists = get().watchlistGroups.some((g) => g.id === id);
+      if (!exists) return;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(WATCHLIST_ACTIVE_KEY, id);
+        } catch {
+          // Ignore
+        }
+      }
+      set({ activeWatchlistGroupId: id });
+    },
+    addSymbolToWatchlist: (rawSym) => {
+      const clean = rawSym.trim().toUpperCase();
+      if (!/^[A-Z0-9^][A-Z0-9.\-^=]{0,15}$/.test(clean)) return false;
+      const { watchlistGroups, activeWatchlistGroupId } = get();
+      const targetGroup = watchlistGroups.find((g) => g.id === activeWatchlistGroupId);
+      if (!targetGroup) return false;
+      if (targetGroup.symbols.includes(clean)) return false;
+      if (targetGroup.symbols.length >= 30) return false;
+      const next = watchlistGroups.map((g) =>
+        g.id === activeWatchlistGroupId ? { ...g, symbols: [...g.symbols, clean] } : g,
+      );
+      saveWatchlistGroups(next);
+      set({ watchlistGroups: next });
+      return true;
+    },
+    removeSymbolFromWatchlist: (rawSym) => {
+      const clean = rawSym.trim().toUpperCase();
+      const { watchlistGroups, activeWatchlistGroupId } = get();
+      const next = watchlistGroups.map((g) =>
+        g.id === activeWatchlistGroupId ? { ...g, symbols: g.symbols.filter((s) => s !== clean) } : g,
+      );
+      saveWatchlistGroups(next);
+      set({ watchlistGroups: next });
+    },
+    createWatchlistGroup: (rawName) => {
+      const name = rawName.trim().toUpperCase().slice(0, 16);
+      if (!name) return null;
+      const id = `wl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const next = [...get().watchlistGroups, { id, name, symbols: [] }];
+      saveWatchlistGroups(next);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(WATCHLIST_ACTIVE_KEY, id);
+        } catch {
+          // Ignore
+        }
+      }
+      set({ watchlistGroups: next, activeWatchlistGroupId: id });
+      return id;
+    },
+    deleteWatchlistGroup: (id) => {
+      const { watchlistGroups, activeWatchlistGroupId } = get();
+      if (watchlistGroups.length <= 1) return;
+      const next = watchlistGroups.filter((g) => g.id !== id);
+      if (next.length === 0) return;
+      const nextActive = next.some((g) => g.id === activeWatchlistGroupId) ? activeWatchlistGroupId : next[0].id;
+      saveWatchlistGroups(next);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(WATCHLIST_ACTIVE_KEY, nextActive);
+        } catch {
+          // Ignore
+        }
+      }
+      set({ watchlistGroups: next, activeWatchlistGroupId: nextActive });
+    },
+    setWatchlistSort: (watchlistSort) => set({ watchlistSort }),
+
+    runSignalScan: async (symbolsOverride) => {
+      const s = get();
+      if (s.alertScannerStatus.isScanning) return [];
+
+      const activeGroup = s.watchlistGroups.find((g) => g.id === s.activeWatchlistGroupId) ?? s.watchlistGroups[0];
+      const activeSet = new Set((activeGroup?.symbols ?? []).map((x) => x.toUpperCase()));
+      const allSet = new Set<string>();
+      for (const g of s.watchlistGroups) {
+        for (const sym of g.symbols) allSet.add(sym.toUpperCase());
+      }
+
+      const needsAllGroups = s.alertRules.some((r) => r.enabled && r.scope === 'ALL_WATCHLISTS');
+      const symbolScoped = s.alertRules
+        .filter((r) => r.enabled && r.scope === 'SYMBOL' && r.symbol)
+        .map((r) => r.symbol!.toUpperCase());
+
+      const targetSymbols = symbolsOverride
+        ? Array.from(new Set(symbolsOverride.map((x) => x.trim().toUpperCase()).filter(Boolean))).slice(0, 25)
+        : Array.from(new Set([...(needsAllGroups ? allSet : activeSet), ...symbolScoped])).slice(0, 25);
+
+      if (targetSymbols.length === 0) return [];
+
+      set({
+        alertScannerStatus: {
+          ...s.alertScannerStatus,
+          isScanning: true,
+          lastError: null,
+        },
+      });
+
+      try {
+        const res = await fetch('/api/market/signals', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            symbols: targetSymbols,
+            includeOptions: get().alertConfig.includeOptions,
+          }),
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as {
+          snapshots: TickerSignalSnapshot[];
+          scannedAt: string;
+          stats: AlertScannerStatus['lastStats'];
+        };
+
+        const latest = get();
+        const nextSnapshots: Record<string, TickerSignalSnapshot> = { ...latest.signalSnapshots };
+        for (const snap of data.snapshots ?? []) {
+          nextSnapshots[snap.symbol.toUpperCase()] = snap;
+        }
+
+        const newlyTriggered = evaluateAlertRules({
+          rules: latest.alertRules,
+          snapshots: data.snapshots ?? [],
+          existingAlerts: latest.alertFeed,
+          nowMs: Date.now(),
+          activeWatchlistSymbols: activeSet,
+          allWatchlistSymbols: allSet,
+        });
+
+        const nextFeed = newlyTriggered.length > 0
+          ? [...newlyTriggered.reverse(), ...latest.alertFeed].slice(0, 200)
+          : latest.alertFeed;
+        if (newlyTriggered.length > 0) saveAlertFeed(nextFeed);
+
+        const firstCritical = !latest.alertConfig.muted
+          ? newlyTriggered.find((a) => a.severity === 'CRITICAL') ?? null
+          : null;
+
+        if (
+          firstCritical &&
+          latest.alertConfig.browserNotifications &&
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted'
+        ) {
+          try {
+            new Notification(firstCritical.headline, { body: firstCritical.detailLine });
+          } catch {
+            // Ignore notification errors in restricted contexts
+          }
+        }
+
+        set({
+          signalSnapshots: nextSnapshots,
+          alertFeed: nextFeed,
+          alertScannerStatus: {
+            isScanning: false,
+            lastScanAt: data.scannedAt || new Date().toISOString(),
+            lastError: null,
+            lastStats: data.stats ?? null,
+          },
+          ...(firstCritical ? { criticalAlertToast: firstCritical } : {}),
+        });
+
+        return newlyTriggered;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Signal scan failed.';
+        set((prev) => ({
+          alertScannerStatus: {
+            ...prev.alertScannerStatus,
+            isScanning: false,
+            lastError: msg,
+          },
+        }));
+        return [];
+      }
+    },
+
+    addAlertRule: (ruleInput) => {
+      const rule: AlertRule = {
+        ...ruleInput,
+        id: `rule_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: new Date().toISOString(),
+      };
+      const next = [rule, ...get().alertRules];
+      saveAlertRules(next);
+      set({ alertRules: next });
+      return rule;
+    },
+
+    updateAlertRule: (id, patch) => {
+      const next = get().alertRules.map((r) => (r.id === id ? { ...r, ...patch } : r));
+      saveAlertRules(next);
+      set({ alertRules: next });
+    },
+
+    deleteAlertRule: (id) => {
+      const next = get().alertRules.filter((r) => r.id !== id);
+      saveAlertRules(next);
+      set({ alertRules: next });
+    },
+
+    toggleAlertRule: (id) => {
+      const next = get().alertRules.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r));
+      saveAlertRules(next);
+      set({ alertRules: next });
+    },
+
+    markAlertRead: (id) => {
+      const next = get().alertFeed.map((a) => (a.id === id ? { ...a, read: true } : a));
+      saveAlertFeed(next);
+      set({ alertFeed: next });
+    },
+
+    markAllAlertsRead: () => {
+      const next = get().alertFeed.map((a) => (a.read ? a : { ...a, read: true }));
+      saveAlertFeed(next);
+      set({ alertFeed: next });
+    },
+
+    acknowledgeAlert: (id) => {
+      const next = get().alertFeed.map((a) => (a.id === id ? { ...a, read: true, acknowledged: true } : a));
+      saveAlertFeed(next);
+      set({ alertFeed: next });
+    },
+
+    acknowledgeAllAlerts: () => {
+      const next = get().alertFeed.map((a) => ({ ...a, read: true, acknowledged: true }));
+      saveAlertFeed(next);
+      set({ alertFeed: next });
+    },
+
+    deleteAlert: (id) => {
+      const next = get().alertFeed.filter((a) => a.id !== id);
+      saveAlertFeed(next);
+      set({ alertFeed: next });
+    },
+
+    clearAcknowledgedAlerts: () => {
+      const next = get().alertFeed.filter((a) => !a.acknowledged);
+      saveAlertFeed(next);
+      set({ alertFeed: next });
+    },
+
+    clearAllAlerts: () => {
+      saveAlertFeed([]);
+      set({ alertFeed: [] });
+    },
+
+    setAlertConfig: (patch) => {
+      const next = { ...get().alertConfig, ...patch };
+      saveAlertConfig(next);
+      set({ alertConfig: next });
+    },
+
+    dismissCriticalAlertToast: () => set({ criticalAlertToast: null }),
+
+    updateHedgeConfig: (patch) =>
+      set((s) => ({
+        hedgeConfig: { ...s.hedgeConfig, ...patch },
+      })),
+
+    sendStrategyToHedge: (symbol, legs, spot, iv = 0.28) => {
+      const cleanSym = symbol.trim().toUpperCase();
+      if (!cleanSym || legs.length === 0 || !(spot > 0)) return 0;
+      const rf = get().options?.riskFreeRate ?? 0.043;
+      const div = get().options?.dividendYield ?? 0.005;
+      const fallbackDays = get().hedgeConfig.horizonDays;
+      const hedgeLegs = convertStrategyLegsToHedgeLegs(legs, spot, fallbackDays, rf, div, 252);
+      if (hedgeLegs.length === 0) return 0;
+      const avgIv =
+        hedgeLegs.reduce((acc, l) => acc + l.iv, 0) / hedgeLegs.length || iv;
+      const maxDays = Math.max(
+        7,
+        Math.min(180, Math.round(Math.max(...hedgeLegs.map((l) => l.expiryYears)) * 365)),
+      );
+      set((s) => ({
+        symbol: cleanSym === s.symbol ? s.symbol : cleanSym,
+        hedgeDraftStructure: {
+          symbol: cleanSym,
+          legs: hedgeLegs,
+          spot,
+          iv: avgIv,
+          createdAt: Date.now(),
+        },
+        hedgeConfig: {
+          ...s.hedgeConfig,
+          horizonDays: maxDays,
+          entryIvPct: Number((avgIv * 100).toFixed(1)),
+        },
+        workspace: 'HEDGE',
+      }));
+      return hedgeLegs.length;
+    },
+
+    clearHedgeDraft: () => set({ hedgeDraftStructure: null }),
+
+    setPairsLeg2: (rawSym) => {
+      const clean = rawSym.trim().toUpperCase();
+      if (!clean) return;
+      if (clean === get().pairsLeg2) return;
+      set({
+        pairsLeg2: clean,
+        pairsLeg2History: null,
+        pairsLeg2Error: null,
+      });
+    },
+
+    setPairsBasis: (pairsBasis) => set({ pairsBasis }),
+    setPairsEngine: (pairsEngine) => set({ pairsEngine }),
+    setPairsKalmanDelta: (delta) =>
+      set({ pairsKalmanDelta: Math.max(1e-7, Math.min(0.05, delta)) }),
+
+    updatePairsBacktestConfig: (patch) =>
+      set((s) => ({
+        pairsEntryZ: patch.entryZ !== undefined ? Math.max(0.5, Math.min(4.0, patch.entryZ)) : s.pairsEntryZ,
+        pairsExitZ: patch.exitZ !== undefined ? Math.max(0, Math.min(2.0, patch.exitZ)) : s.pairsExitZ,
+        pairsStopZ: patch.stopZ !== undefined ? Math.max(1.5, Math.min(8.0, patch.stopZ)) : s.pairsStopZ,
+        pairsCostBps: patch.costBps !== undefined ? Math.max(0, Math.min(100, patch.costBps)) : s.pairsCostBps,
+      })),
+
+    setPairsLeg2HistoryState: (pairsLeg2History, pairsLeg2Loading, pairsLeg2Error = null) =>
+      set({ pairsLeg2History, pairsLeg2Loading, pairsLeg2Error }),
+
+    sendPeerToPairs: (peerSym) => {
+      const clean = peerSym.trim().toUpperCase();
+      if (!clean) return;
+      const s = get();
+      const leg2 = clean === s.symbol ? defaultPairsLeg2For(s.symbol) : clean;
+      set({
+        pairsLeg2: leg2,
+        pairsLeg2History: leg2 === s.pairsLeg2 ? s.pairsLeg2History : null,
+        pairsLeg2Error: null,
+        workspace: 'PAIRS',
+      });
+    },
+
+    setAllocBasket: (symbols) => {
+      const cleaned = Array.from(
+        new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)),
+      ).slice(0, 15);
+      if (cleaned.length < 3) return;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('mq_alloc_basket_v1', JSON.stringify(cleaned));
+        } catch {
+          // Ignore storage error
+        }
+      }
+      set({ allocBasket: cleaned, allocData: null, allocError: null });
+    },
+
+    updateAllocConfig: (patch) =>
+      set((s) => ({
+        allocConfig: { ...s.allocConfig, ...patch },
+      })),
+
+    setAllocDataState: (allocData, allocLoading, allocError = null) =>
+      set({ allocData, allocLoading, allocError }),
+
+    sendAllocationToStress: (symbols, weights, lastPrices, notionalArg, modeArg) => {
+      const s = get();
+      const notional = Math.max(1000, notionalArg ?? s.allocConfig.capitalNotional ?? 100000);
+      const mode = modeArg ?? s.allocConfig.stressExportMode ?? 'replace';
+      const newPositions: PortfolioPosition[] = [];
+      for (let i = 0; i < Math.min(symbols.length, weights.length, lastPrices.length); i++) {
+        const w = weights[i];
+        const px = lastPrices[i];
+        const sym = symbols[i]?.trim().toUpperCase();
+        if (!sym || !(w > 0.002) || !(px > 0)) continue;
+        const qty = Math.max(0.01, Number(((notional * w) / px).toFixed(4)));
+        newPositions.push({
+          id: makePosId(`alloc_${sym.toLowerCase().replace(/[^a-z0-9]/g, '')}`),
+          kind: 'EQUITY',
+          symbol: sym,
+          side: 'LONG',
+          quantity: qty,
+          entryPrice: Number(px.toFixed(4)),
+          currentPrice: Number(px.toFixed(4)),
+        });
+      }
+      if (newPositions.length === 0) return 0;
+      const merged = mode === 'append' ? [...s.portfolioPositions, ...newPositions] : newPositions;
+      savePortfolio(merged);
+      set({
+        portfolioPositions: merged,
+        activePresetId: null,
+        presetNeedsLiveAnchor: false,
+        stressData: null,
+        workspace: 'STRESS',
+      });
+      return newPositions.length;
+    },
+
+    updateCreditConfig: (patch) =>
+      set((s) => ({
+        creditConfig: { ...s.creditConfig, ...patch },
+      })),
+
+    resetCreditShocks: () =>
+      set((s) => ({
+        creditConfig: {
+          ...s.creditConfig,
+          equityShockPct: 0,
+          volShockPts: 0,
+          debtShockPct: 0,
+        },
+      })),
+
+    setCreditDataState: (creditData, creditLoading, creditError = null) =>
+      set({ creditData, creditLoading, creditError }),
+
+    saveScript: (script) =>
+      set((s) => {
+        const idx = s.savedScripts.findIndex((x) => x.id === script.id);
+        const next = idx >= 0
+          ? s.savedScripts.map((x, i) => (i === idx ? script : x))
+          : [script, ...s.savedScripts];
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem('mq_saved_scripts_v1', JSON.stringify(next));
+          } catch {
+            // Ignore
+          }
+        }
+        return { savedScripts: next, activeScriptId: script.id };
+      }),
+
+    deleteScript: (id) =>
+      set((s) => {
+        const next = s.savedScripts.filter((x) => x.id !== id);
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem('mq_saved_scripts_v1', JSON.stringify(next));
+          } catch {
+            // Ignore
+          }
+        }
+        const activeScriptId = s.activeScriptId === id ? (next[0]?.id ?? '') : s.activeScriptId;
+        return { savedScripts: next, activeScriptId };
+      }),
+
+    setActiveScriptId: (activeScriptId) => set({ activeScriptId }),
+
+    updateScriptConfig: (patch) =>
+      set((s) => ({ scriptConfig: { ...s.scriptConfig, ...patch } })),
+
+    setScriptAlertDraft: (scriptAlertDraft) => set({ scriptAlertDraft }),
+
+    setScanUniverse: (scanUniverse) => set({ scanUniverse }),
+
+    setScanCustomSymbols: (scanCustomSymbols) => set({ scanCustomSymbols }),
+
+    setScanRows: (scanRows) => set({ scanRows }),
+
+    triggerScanRun: () => set((s) => ({ scanAutoRunNonce: s.scanAutoRunNonce + 1 })),
+
+    addBlotterTrade: (trade) => {
+      set((s) => {
+        const next = [trade, ...s.blotterTrades];
+        saveBlotterTrades(next);
+        return { blotterTrades: next };
+      });
+    },
+
+    updateBlotterTrade: (id, patch) => {
+      set((s) => {
+        const next = s.blotterTrades.map((t) =>
+          t.id === id ? { ...t, ...patch, updatedAt: new Date().toISOString() } : t,
+        );
+        saveBlotterTrades(next);
+        return { blotterTrades: next };
+      });
+    },
+
+    closeBlotterTrade: (id, exitPrice, exitDate, fees) => {
+      set((s) => {
+        const next = s.blotterTrades.map((t) =>
+          t.id === id
+            ? {
+                ...t,
+                status: 'CLOSED' as const,
+                exitPrice,
+                exitDate,
+                fees: fees !== undefined ? fees : t.fees,
+                updatedAt: new Date().toISOString(),
+              }
+            : t,
+        );
+        saveBlotterTrades(next);
+        return { blotterTrades: next };
+      });
+    },
+
+    deleteBlotterTrade: (id) => {
+      set((s) => {
+        const next = s.blotterTrades.filter((t) => t.id !== id);
+        saveBlotterTrades(next);
+        return { blotterTrades: next };
+      });
+    },
+
+    loadSampleBlotter: () => {
+      const copy = SAMPLE_BLOTTER_TRADES.map((t) => ({
+        ...t,
+        tags: [...t.tags],
+        entrySnapshot: { ...t.entrySnapshot },
+      }));
+      saveBlotterTrades(copy);
+      set({
+        blotterTrades: copy,
+        toast: { message: 'Loaded 8-trade institutional sample journal.', tone: 'success' },
+      });
+    },
+
+    clearBlotter: () => {
+      saveBlotterTrades([]);
+      set({
+        blotterTrades: [],
+        toast: { message: 'Cleared trade blotter journal.', tone: 'info' },
+      });
+    },
+
+    setPinnedCopilotMemo: (memo) => {
+      savePinnedCopilotMemo(memo);
+      set({ pinnedCopilotMemo: memo });
+    },
+
+    toggleCopilot: () => set((s) => ({ isCopilotOpen: !s.isCopilotOpen })),
+    setCopilotOpen: (isCopilotOpen) => set({ isCopilotOpen }),
+    setCopilotWidth: (copilotWidth) => set({ copilotWidth }),
+    triggerCopilotMemo: () => set((s) => ({ isCopilotOpen: true, copilotAutoMemoNonce: s.copilotAutoMemoNonce + 1 })),
+    openLogTradeModal: (logTradeDraft) => set({ logTradeDraft }),
+    closeLogTradeModal: () => set({ logTradeDraft: null }),
+
+    attachCopilotNoteToTrade: (noteMarkdown) => {
+      const s = get();
+      const firstOpen = s.blotterTrades.find((t) => t.status === 'OPEN' && t.symbol === s.symbol);
+      if (firstOpen) {
+        const next = s.blotterTrades.map((t) =>
+          t.id === firstOpen.id
+            ? { ...t, copilotMemo: noteMarkdown.slice(0, 4000), updatedAt: new Date().toISOString() }
+            : t,
+        );
+        saveBlotterTrades(next);
+        set({
+          blotterTrades: next,
+          toast: { message: `Attached Co-Pilot note to open ${firstOpen.symbol} trade.`, tone: 'success' },
+        });
+        return 'attached';
+      }
+      const spot = s.liveTicks[s.symbol]?.price ?? s.history?.meta.regularMarketPrice ?? s.history?.bars.at(-1)?.splitAdjClose ?? 0;
+      set({
+        logTradeDraft: {
+          symbol: s.symbol,
+          direction: 'LONG',
+          assetClass: 'EQUITY',
+          quantity: 100,
+          entryPrice: spot > 0 ? Number(spot.toFixed(2)) : undefined,
+          sourceWorkspace: s.workspace,
+          thesis: noteMarkdown.slice(0, 400),
+          copilotMemo: noteMarkdown.slice(0, 4000),
+        },
+      });
+      return 'drafted';
+    },
+
+    applyCompoundNav: (patch) => {
+      const cur = get();
+      const next: Partial<QuantStoreState> = {};
+      if (patch.symbol) {
+        const clean = patch.symbol.trim().toUpperCase();
+        if (clean && clean !== cur.symbol) {
+          next.symbol = clean;
+          next.benchmark = defaultBenchmarkFor(clean);
+          next.factorPeers = defaultFactorPeersFor(clean);
+          next.pairsLeg2 = defaultPairsLeg2For(clean);
+          next.pairsLeg2History = null;
+          next.pairsLeg2Error = null;
+          next.creditData = null;
+          next.creditError = null;
+          next.selectedExp = '';
+          next.options = null;
+          next.factors = null;
+          next.benchmarkHistory = null;
+          next.regimeFilter = 'ALL';
+          next.quantContext = null;
+        }
+      }
+      if (patch.pairsLeg2) {
+        const cleanLeg2 = patch.pairsLeg2.trim().toUpperCase();
+        if (cleanLeg2 && cleanLeg2 !== cur.pairsLeg2) {
+          next.pairsLeg2 = cleanLeg2;
+          next.pairsLeg2History = null;
+          next.pairsLeg2Error = null;
+        }
+      }
+      if (patch.allocBasket && patch.allocBasket.length >= 3) {
+        const cleaned = Array.from(
+          new Set(patch.allocBasket.map((s) => s.trim().toUpperCase()).filter(Boolean)),
+        ).slice(0, 15);
+        if (cleaned.length >= 3) {
+          next.allocBasket = cleaned;
+          next.allocData = null;
+          next.allocError = null;
+          if (typeof window !== 'undefined') {
+            try {
+              window.localStorage.setItem('mq_alloc_basket_v1', JSON.stringify(cleaned));
+            } catch {
+              // Ignore
+            }
+          }
+        }
+      }
+      if (patch.scanUniverse) {
+        next.scanUniverse = patch.scanUniverse;
+      }
+      if (patch.autoRunScan) {
+        next.scanAutoRunNonce = cur.scanAutoRunNonce + 1;
+      }
+      if (patch.workspace) next.workspace = patch.workspace;
+      if (patch.range) next.range = patch.range;
+      if (patch.interval) next.interval = patch.interval;
+      if (Object.keys(next).length > 0) set(next);
+    },
+
     applySnapshot: (patch) => {
       const cur = get();
       const nextSymbol = patch.symbol ?? cur.symbol;
@@ -1230,6 +2782,8 @@ export function createQuantStore() {
           next.options = null;
           next.factors = null;
           next.benchmarkHistory = null;
+          next.creditData = null;
+          next.creditError = null;
           next.selectedExp = '';
           next.quantContext = null;
         }
@@ -1244,6 +2798,38 @@ export function createQuantStore() {
       if (patch.peers && patch.peers.length > 0) next.peers = patch.peers;
       if (patch.factorPeers && patch.factorPeers.length > 0) next.factorPeers = patch.factorPeers;
       else if (symbolChanged) next.factorPeers = defaultFactorPeersFor(nextSymbol);
+      if (patch.pairsLeg2) {
+        next.pairsLeg2 = patch.pairsLeg2;
+        if (patch.pairsLeg2 !== cur.pairsLeg2) {
+          next.pairsLeg2History = null;
+          next.pairsLeg2Error = null;
+        }
+      } else if (symbolChanged) {
+        next.pairsLeg2 = defaultPairsLeg2For(nextSymbol);
+        next.pairsLeg2History = null;
+      }
+      if (patch.pairsBasis) next.pairsBasis = patch.pairsBasis;
+      if (patch.pairsEngine) next.pairsEngine = patch.pairsEngine;
+      if (patch.pairsKalmanDelta !== undefined) next.pairsKalmanDelta = patch.pairsKalmanDelta;
+      if (patch.hedgeConfig) {
+        next.hedgeConfig = { ...cur.hedgeConfig, ...patch.hedgeConfig };
+      }
+      if (patch.allocBasket && patch.allocBasket.length >= 3) {
+        const cleaned = Array.from(
+          new Set(patch.allocBasket.map((s) => s.trim().toUpperCase()).filter(Boolean)),
+        ).slice(0, 15);
+        if (cleaned.length >= 3) {
+          next.allocBasket = cleaned;
+          next.allocData = null;
+          next.allocError = null;
+        }
+      }
+      if (patch.allocConfig) {
+        next.allocConfig = { ...cur.allocConfig, ...patch.allocConfig };
+      }
+      if (patch.creditConfig) {
+        next.creditConfig = { ...cur.creditConfig, ...patch.creditConfig };
+      }
       if (patch.regimeFilter !== undefined) next.regimeFilter = patch.regimeFilter;
       if (patch.seriesBasis) next.seriesBasis = patch.seriesBasis;
       if (patch.showOptionsLevelsOnTape !== undefined) next.showOptionsLevelsOnTape = patch.showOptionsLevelsOnTape;
@@ -1254,6 +2840,30 @@ export function createQuantStore() {
         next.portfolioPositions = patch.portfolioPositions;
         next.activePresetId = null;
         next.presetNeedsLiveAnchor = false;
+      }
+      if (patch.alertRules && patch.alertRules.length > 0) {
+        saveAlertRules(patch.alertRules);
+        next.alertRules = patch.alertRules;
+      }
+      if (patch.savedScripts && patch.savedScripts.length > 0) {
+        next.savedScripts = patch.savedScripts;
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem('mq_saved_scripts_v1', JSON.stringify(patch.savedScripts));
+          } catch {
+            // Ignore
+          }
+        }
+      }
+      if (patch.activeScriptId) next.activeScriptId = patch.activeScriptId;
+      if (patch.scanUniverse) next.scanUniverse = patch.scanUniverse;
+      if (Array.isArray(patch.blotterTrades)) {
+        saveBlotterTrades(patch.blotterTrades);
+        next.blotterTrades = patch.blotterTrades;
+      }
+      if (patch.pinnedCopilotMemo !== undefined) {
+        savePinnedCopilotMemo(patch.pinnedCopilotMemo);
+        next.pinnedCopilotMemo = patch.pinnedCopilotMemo;
       }
 
       set(next);

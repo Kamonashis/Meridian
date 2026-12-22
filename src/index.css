@@ -3,64 +3,108 @@
 @import "katex/dist/katex.min.css";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+/* Swiss Architectural Paper — Light Mode */
 :root {
-  --bg-canvas: #f8fafc;
+  --bg-seam: #dcdfe6;
+  --bg-canvas: #ebeef2;
   --bg-panel: #ffffff;
-  --bg-panel-alt: #f1f5f9;
-  --bg-hover: #e2e8f0;
-  --border-hairline: #cbd5e1;
-  --border-subtle: #e2e8f0;
-  --text-primary: #0f172a;
-  --text-secondary: #334155;
-  --text-muted: #64748b;
-  --accent-amber: #b45309;
-  --accent-amber-soft: rgba(180, 83, 9, 0.12);
-  --accent-cyan: #0e7490;
-  --accent-cyan-soft: rgba(14, 116, 144, 0.12);
-  --accent-emerald: #047857;
-  --accent-emerald-soft: rgba(4, 120, 87, 0.12);
-  --accent-rose: #be123c;
-  --accent-rose-soft: rgba(190, 18, 60, 0.12);
-  --accent-indigo: #4338ca;
-  --accent-violet: #6d28d9;
-  --chart-grid: rgba(100, 116, 139, 0.18);
-  --chart-axis: #475569;
-  --chart-crosshair: #64748b;
-  --chart-tooltip-bg: rgba(255, 255, 255, 0.96);
-  --chart-tooltip-border: #cbd5e1;
-  --chart-tooltip-text: #0f172a;
+  --bg-elevated: #f6f7f9;
+  --bg-control: #eef0f4;
+  --bg-hover: #f1f3f7;
+  --bg-active: #e3e7ee;
+  --border-subtle: #e2e5ec;
+  --border-strong: #c5ccd8;
+  --text-primary: #0f1218;
+  --text-secondary: #4e5869;
+  --text-muted: #7e889b;
+  --accent-primary: #b4690e;
+  --accent-primary-soft: rgba(180, 105, 14, 0.10);
+  --pos: #0b7a4b;
+  --pos-soft: rgba(11, 122, 75, 0.10);
+  --neg: #c92a3e;
+  --neg-soft: rgba(201, 42, 62, 0.10);
+  --warn: #b45309;
+  --warn-soft: rgba(180, 83, 9, 0.10);
+  --series-1: #0f1218;
+  --series-2: #1d4ed8;
+  --series-3: #b4690e;
+  --series-4: #0e7490;
+  --series-5: #6d28d9;
+  --series-6: #c92a3e;
+
+  /* Backward-compatible semantic aliases mapped directly to Swiss Paper tokens */
+  --bg-panel-alt: var(--bg-elevated);
+  --border-hairline: var(--bg-seam);
+  --accent-amber: var(--accent-primary);
+  --accent-amber-soft: var(--accent-primary-soft);
+  --accent-cyan: var(--series-4);
+  --accent-cyan-soft: rgba(14, 116, 144, 0.10);
+  --accent-emerald: var(--pos);
+  --accent-emerald-soft: var(--pos-soft);
+  --accent-rose: var(--neg);
+  --accent-rose-soft: var(--neg-soft);
+  --accent-indigo: var(--series-2);
+  --accent-violet: var(--series-5);
+  --chart-grid: rgba(15, 18, 24, 0.06);
+  --chart-axis: #4e5869;
+  --chart-crosshair: #7e889b;
+  --chart-tooltip-bg: rgba(246, 247, 249, 0.98);
+  --chart-tooltip-border: #c5ccd8;
+  --chart-tooltip-text: #0f1218;
 }
 
+/* Carbon Obsidian — Dark Mode */
 .dark {
-  --bg-canvas: #090b10;
-  --bg-panel: #11151e;
-  --bg-panel-alt: #161b27;
-  --bg-hover: #1e2636;
-  --border-hairline: #1f2636;
-  --border-subtle: #181e2c;
-  --text-primary: #eef2f7;
-  --text-secondary: #b6c0d2;
-  --text-muted: #7c879b;
-  --accent-amber: #f59e0b;
-  --accent-amber-soft: rgba(245, 158, 11, 0.14);
-  --accent-cyan: #06b6d4;
-  --accent-cyan-soft: rgba(6, 182, 212, 0.14);
-  --accent-emerald: #10b981;
-  --accent-emerald-soft: rgba(16, 185, 129, 0.14);
-  --accent-rose: #f43f5e;
-  --accent-rose-soft: rgba(244, 63, 94, 0.14);
-  --accent-indigo: #818cf8;
-  --accent-violet: #a78bfa;
-  --chart-grid: rgba(148, 163, 184, 0.08);
-  --chart-axis: #7c879b;
-  --chart-crosshair: #94a3b8;
-  --chart-tooltip-bg: rgba(13, 17, 25, 0.96);
-  --chart-tooltip-border: #2a3449;
-  --chart-tooltip-text: #eef2f7;
+  --bg-seam: #1a1e26;
+  --bg-canvas: #08090b;
+  --bg-panel: #0d0f12;
+  --bg-elevated: #12151a;
+  --bg-control: #161a21;
+  --bg-hover: #1b2029;
+  --bg-active: #222834;
+  --border-subtle: #1c2029;
+  --border-strong: #2c3340;
+  --text-primary: #eceff4;
+  --text-secondary: #8e98a8;
+  --text-muted: #596273;
+  --accent-primary: #e5a00d;
+  --accent-primary-soft: rgba(229, 160, 13, 0.12);
+  --pos: #12b886;
+  --pos-soft: rgba(18, 184, 134, 0.12);
+  --neg: #f04452;
+  --neg-soft: rgba(240, 68, 82, 0.12);
+  --warn: #f59e0b;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+  --series-1: #eceff4;
+  --series-2: #3b82f6;
+  --series-3: #e5a00d;
+  --series-4: #22b8cf;
+  --series-5: #a78bfa;
+  --series-6: #f04452;
+
+  /* Backward-compatible semantic aliases mapped directly to Carbon Obsidian tokens */
+  --bg-panel-alt: var(--bg-elevated);
+  --border-hairline: var(--bg-seam);
+  --accent-amber: var(--accent-primary);
+  --accent-amber-soft: var(--accent-primary-soft);
+  --accent-cyan: var(--series-4);
+  --accent-cyan-soft: rgba(34, 184, 207, 0.12);
+  --accent-emerald: var(--pos);
+  --accent-emerald-soft: var(--pos-soft);
+  --accent-rose: var(--neg);
+  --accent-rose-soft: var(--neg-soft);
+  --accent-indigo: var(--series-2);
+  --accent-violet: var(--series-5);
+  --chart-grid: rgba(255, 255, 255, 0.05);
+  --chart-axis: #8e98a8;
+  --chart-crosshair: #596273;
+  --chart-tooltip-bg: rgba(18, 21, 26, 0.98);
+  --chart-tooltip-border: #2c3340;
+  --chart-tooltip-text: #eceff4;
 }
 
 * {
@@ -78,57 +122,118 @@ body,
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
-.dark body {
-  letter-spacing: 0.005em;
+.font-mono,
+table,
+.num,
+td[data-numeric="true"] {
+  font-variant-numeric: tabular-nums;
 }
 
-/* Terminal scrollbars */
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Precision 5px scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--border-hairline);
-  border-radius: 3px;
+  background: var(--border-strong);
+  border-radius: 2px;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
 }
 
+/* Precision institutional range scrubbers */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+  height: 16px;
+}
+input[type="range"]:focus-visible {
+  outline: none;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 2px;
+  background: var(--border-strong);
+  border-radius: 0;
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -4px;
+  background: var(--bg-panel);
+  border: 1.5px solid var(--accent-primary);
+  border-radius: 1px;
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+input[type="range"]:hover::-webkit-slider-thumb,
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  background: var(--accent-primary);
+}
+input[type="range"]::-moz-range-track {
+  height: 2px;
+  background: var(--border-strong);
+  border-radius: 0;
+}
+input[type="range"]::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  background: var(--bg-panel);
+  border: 1.5px solid var(--accent-primary);
+  border-radius: 1px;
+  transition: background-color 120ms ease;
+}
+input[type="range"]:hover::-moz-range-thumb,
+input[type="range"]:focus-visible::-moz-range-thumb {
+  background: var(--accent-primary);
+}
+
 /* KaTeX theme inheritance and zero-shift containers */
 .katex {
-  font-size: 0.98em;
+  font-size: 0.96em;
   color: inherit;
 }
 .katex-display {
-  margin: 0.35rem 0;
+  margin: 0.25rem 0;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 0.15rem 0;
+  padding: 0.1rem 0;
 }
 .katex-display > .katex {
   text-align: left;
 }
 
-/* Compact utility classes */
+/* Terminal surface utilities */
 .t-surface {
   background-color: var(--bg-panel);
-  border-color: var(--border-hairline);
+  border-color: var(--bg-seam);
 }
 .t-surface-alt {
-  background-color: var(--bg-panel-alt);
-  border-color: var(--border-hairline);
+  background-color: var(--bg-elevated);
+  border-color: var(--border-subtle);
 }
 .t-canvas {
   background-color: var(--bg-canvas);
 }
 .t-border {
-  border-color: var(--border-hairline);
+  border-color: var(--border-subtle);
+}
+.t-seam {
+  background-color: var(--bg-seam);
 }
 .t-text {
   color: var(--text-primary);
@@ -140,7 +245,7 @@ body,
   color: var(--text-muted);
 }
 
-/* Hide scrollbars on compact tab strips while keeping scroll functional */
+/* Hide scrollbars on horizontal nav strips while preserving scrollability */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
@@ -149,8 +254,24 @@ body,
   scrollbar-width: none;
 }
 
-/* Tabular figure discipline */
-.num {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
+/* Calm hairline skeleton shimmer */
+@keyframes terminal-shimmer {
+  0% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0.45;
+  }
+}
+.terminal-skeleton {
+  background-color: var(--bg-elevated);
+  animation: terminal-shimmer 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .terminal-skeleton {
+    animation: none;
+  }
 }

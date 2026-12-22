@@ -394,8 +394,19 @@ export function scoreCrossSectionalPeers(
       zByKey[key] = vals.map(() => 0);
       continue;
     }
+    const minV = Math.min(...valid);
+    const maxV = Math.max(...valid);
+    if (!Number.isFinite(minV) || !Number.isFinite(maxV) || maxV - minV < 1e-12) {
+      zByKey[key] = vals.map(() => 0);
+      continue;
+    }
     const mu = mean(valid);
-    const sd = Math.sqrt(clampVariance(stdDev(valid) * stdDev(valid)));
+    const rawSd = stdDev(valid);
+    if (!Number.isFinite(rawSd) || rawSd < 1e-12) {
+      zByKey[key] = vals.map(() => 0);
+      continue;
+    }
+    const sd = Math.sqrt(clampVariance(rawSd * rawSd));
     zByKey[key] = vals.map((v) => {
       if (v === null || !Number.isFinite(v)) return 0;
       return Math.max(-3, Math.min(3, (v - mu) / sd));

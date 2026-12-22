@@ -30,64 +30,64 @@ export const EarningsCalibrationStrip: React.FC<EarningsCalibrationStripProps> =
     <Panel
       title="Earnings Move Calibration"
       subtitle={`${symbol} · Implied 1σ vs trailing ${rows.length}Q post-earnings moves`}
-      className="border-t t-border"
+      noPad
     >
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-px bg-[var(--border-hairline)] mb-2 border t-border">
-        <div className="t-surface px-2.5 py-2">
-          <div className="text-[10px] t-text-muted">Implied 1σ Move</div>
-          <div className="num text-xs font-semibold text-[var(--accent-cyan)]">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-px bg-[var(--bg-seam)] border-b border-[var(--border-subtle)]">
+        <div className="bg-[var(--bg-panel)] px-3 py-2">
+          <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--text-muted)]">Implied 1σ Move</div>
+          <div className="num font-mono text-[15px] font-medium text-[var(--series-4)] leading-tight mt-0.5">
             {implied1SigmaMovePct !== null ? `±${fmtPct(implied1SigmaMovePct, 1)}` : '—'}
           </div>
         </div>
-        <div className="t-surface px-2.5 py-2">
-          <div className="text-[10px] t-text-muted">Avg |1d| Realized</div>
-          <div className="num text-xs font-semibold t-text">
+        <div className="bg-[var(--bg-panel)] px-3 py-2">
+          <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--text-muted)]">Avg |1d| Realized</div>
+          <div className="num font-mono text-[15px] font-medium text-[var(--text-primary)] leading-tight mt-0.5">
             {avgAbsMove1d !== null ? fmtPct(avgAbsMove1d, 1) : '—'}
           </div>
         </div>
-        <div className="t-surface px-2.5 py-2">
-          <div className="text-[10px] t-text-muted">Median |1d| Move</div>
-          <div className="num text-xs font-semibold t-text">
+        <div className="bg-[var(--bg-panel)] px-3 py-2">
+          <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--text-muted)]">Median |1d| Move</div>
+          <div className="num font-mono text-[15px] font-medium text-[var(--text-primary)] leading-tight mt-0.5">
             {medianAbsMove1d !== null ? fmtPct(medianAbsMove1d, 1) : '—'}
           </div>
         </div>
-        <div className="t-surface px-2.5 py-2">
-          <div className="text-[10px] t-text-muted">IV / Realized Ratio</div>
+        <div className="bg-[var(--bg-panel)] px-3 py-2">
+          <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--text-muted)]">IV / Realized</div>
           <div
-            className={`num text-xs font-semibold ${
+            className={`num font-mono text-[15px] font-medium leading-tight mt-0.5 ${
               impliedOverRealizedRatio === null
-                ? 't-text-muted'
+                ? 'text-[var(--text-muted)]'
                 : impliedOverRealizedRatio >= 1.1
-                  ? 'text-[var(--accent-amber)]'
-                  : 'text-[var(--accent-emerald)]'
+                  ? 'text-[var(--accent-primary)]'
+                  : 'text-[var(--pos)]'
             }`}
           >
             {impliedOverRealizedRatio !== null ? `${fmtNum(impliedOverRealizedRatio, 2)}×` : '—'}
           </div>
         </div>
-        <div className="t-surface px-2.5 py-2">
-          <div className="text-[10px] t-text-muted">5d Drift (+SUE)</div>
+        <div className="bg-[var(--bg-panel)] px-3 py-2">
+          <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--text-muted)]">5d Drift (+SUE)</div>
           <div
-            className={`num text-xs font-semibold ${
+            className={`num font-mono text-[15px] font-medium leading-tight mt-0.5 ${
               avgDrift5dPositiveSurprise === null
-                ? 't-text-muted'
+                ? 'text-[var(--text-muted)]'
                 : avgDrift5dPositiveSurprise >= 0
-                  ? 'text-[var(--accent-emerald)]'
-                  : 'text-[var(--accent-rose)]'
+                  ? 'text-[var(--pos)]'
+                  : 'text-[var(--neg)]'
             }`}
           >
             {avgDrift5dPositiveSurprise !== null ? fmtPct(avgDrift5dPositiveSurprise, 2, true) : '—'}
           </div>
         </div>
-        <div className="t-surface px-2.5 py-2">
-          <div className="text-[10px] t-text-muted">5d Drift (−SUE)</div>
+        <div className="bg-[var(--bg-panel)] px-3 py-2">
+          <div className="font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--text-muted)]">5d Drift (−SUE)</div>
           <div
-            className={`num text-xs font-semibold ${
+            className={`num font-mono text-[15px] font-medium leading-tight mt-0.5 ${
               avgDrift5dNegativeSurprise === null
-                ? 't-text-muted'
+                ? 'text-[var(--text-muted)]'
                 : avgDrift5dNegativeSurprise >= 0
-                  ? 'text-[var(--accent-emerald)]'
-                  : 'text-[var(--accent-rose)]'
+                  ? 'text-[var(--pos)]'
+                  : 'text-[var(--neg)]'
             }`}
           >
             {avgDrift5dNegativeSurprise !== null ? fmtPct(avgDrift5dNegativeSurprise, 2, true) : '—'}
@@ -99,52 +99,52 @@ export const EarningsCalibrationStrip: React.FC<EarningsCalibrationStripProps> =
         <div className="overflow-x-auto">
           <table className="w-full text-[11px] font-mono border-collapse">
             <thead>
-              <tr className="border-b t-border t-text-muted text-left">
-                <th className="py-1 pr-2 font-medium">Announce</th>
-                <th className="py-1 px-2 font-medium">Quarter</th>
-                <th className="py-1 px-2 font-medium text-right">Surprise</th>
-                <th className="py-1 px-2 font-medium text-right">1d Move</th>
-                <th className="py-1 px-2 font-medium text-right">|1d| Move</th>
-                <th className="py-1 pl-2 font-medium text-right">5d Drift</th>
+              <tr className="h-7 bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[var(--text-muted)] text-[10px] uppercase tracking-[0.05em]">
+                <th className="px-3 text-left font-medium">Announce</th>
+                <th className="px-2 text-left font-medium">Quarter</th>
+                <th className="px-2 text-right font-medium">Surprise</th>
+                <th className="px-2 text-right font-medium">1d Move</th>
+                <th className="px-2 text-right font-medium">|1d| Move</th>
+                <th className="px-3 text-right font-medium">5d Drift</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((r) => (
-                <tr key={`${r.quarter}-${r.announcementDate}`} className="border-b t-border last:border-b-0 hover:bg-[var(--bg-hover)]">
-                  <td className="py-1 pr-2 t-text-secondary whitespace-nowrap">{r.announcementDate}</td>
-                  <td className="py-1 px-2 t-text-muted whitespace-nowrap">{r.quarter}</td>
+                <tr key={`${r.quarter}-${r.announcementDate}`} className="h-7 border-b border-[var(--border-subtle)] last:border-b-0 hover:bg-[var(--bg-hover)] transition-colors">
+                  <td className="px-3 text-[var(--text-secondary)] whitespace-nowrap">{r.announcementDate}</td>
+                  <td className="px-2 text-[var(--text-muted)] whitespace-nowrap">{r.quarter}</td>
                   <td
-                    className={`py-1 px-2 text-right num ${
+                    className={`px-2 text-right num ${
                       r.surprisePct === null
-                        ? 't-text-muted'
+                        ? 'text-[var(--text-muted)]'
                         : r.surprisePct >= 0
-                          ? 'text-[var(--accent-emerald)]'
-                          : 'text-[var(--accent-rose)]'
+                          ? 'text-[var(--pos)]'
+                          : 'text-[var(--neg)]'
                     }`}
                   >
                     {r.surprisePct !== null ? fmtPct(r.surprisePct, 1, true) : '—'}
                   </td>
                   <td
-                    className={`py-1 px-2 text-right num ${
+                    className={`px-2 text-right num ${
                       r.move1d === null
-                        ? 't-text-muted'
+                        ? 'text-[var(--text-muted)]'
                         : r.move1d >= 0
-                          ? 'text-[var(--accent-emerald)]'
-                          : 'text-[var(--accent-rose)]'
+                          ? 'text-[var(--pos)]'
+                          : 'text-[var(--neg)]'
                     }`}
                   >
                     {r.move1d !== null ? fmtPct(r.move1d, 2, true) : '—'}
                   </td>
-                  <td className="py-1 px-2 text-right num t-text">
+                  <td className="px-2 text-right num text-[var(--text-primary)]">
                     {r.absMove1d !== null ? fmtPct(r.absMove1d, 2) : '—'}
                   </td>
                   <td
-                    className={`py-1 pl-2 text-right num ${
+                    className={`px-3 text-right num ${
                       r.drift5d === null
-                        ? 't-text-muted'
+                        ? 'text-[var(--text-muted)]'
                         : r.drift5d >= 0
-                          ? 'text-[var(--accent-emerald)]'
-                          : 'text-[var(--accent-rose)]'
+                          ? 'text-[var(--pos)]'
+                          : 'text-[var(--neg)]'
                     }`}
                   >
                     {r.drift5d !== null ? fmtPct(r.drift5d, 2, true) : '—'}
