@@ -635,7 +635,7 @@ export interface CorrelogramResult {
 }
 
 /** Sample ACF and Durbin-Levinson PACF for lags 1..maxLag */
-export function computeCorrelogram(series: number[], maxLag = 30): CorrelogramResult {
+export function computeCorrelogram(series: number[], maxLag = 15): CorrelogramResult {
   const valid = cleanNumbers(series);
   const n = valid.length;
   const effectiveMax = Math.max(1, Math.min(maxLag, Math.floor(n / 4)));

@@ -9,9 +9,9 @@ import { fmtNum, fmtPct } from '../../lib/format';
 import { StatusPill } from '../ui/StatusPill';
 
 const REGIME_DOT: Record<0 | 1 | 2, { color: string; label: string }> = {
-  0: { color: 'var(--pos)', label: 'Low Vol (10d < 0.85× 45d)' },
-  1: { color: 'var(--text-muted)', label: 'Normal Vol (0.85×–1.25× 45d)' },
-  2: { color: 'var(--neg)', label: 'Stress Vol (10d > 1.25× 45d)' },
+  0: { color: '#10B981', label: 'Regime 0 (10d < 0.85× 45d)' },
+  1: { color: '#3B82F6', label: 'Regime 1 (0.85×–1.25× 45d)' },
+  2: { color: '#F04452', label: 'Regime 2 (10d > 1.25× 45d)' },
 };
 
 const SORT_CYCLE: { key: WatchlistSort['key']; dir: WatchlistSort['dir']; label: string }[] = [
@@ -98,6 +98,8 @@ export const WatchlistRail: React.FC = () => {
     sort,
     activeSymbol,
     liveTicks,
+    liveStreamEnabled,
+    liveStreamStatus,
     alertFeed,
     toggleWatchlist,
     setWatchlistOpen,
@@ -116,6 +118,8 @@ export const WatchlistRail: React.FC = () => {
       sort: s.watchlistSort,
       activeSymbol: s.symbol,
       liveTicks: s.liveTicks,
+      liveStreamEnabled: s.liveStreamEnabled,
+      liveStreamStatus: s.liveStreamStatus,
       alertFeed: s.alertFeed,
       toggleWatchlist: s.toggleWatchlist,
       setWatchlistOpen: s.setWatchlistOpen,
@@ -136,6 +140,31 @@ export const WatchlistRail: React.FC = () => {
   const [addInput, setAddInput] = useState('');
   const [addingGroup, setAddingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
+  const [flashBySymbol, setFlashBySymbol] = useState<Record<string, 'up' | 'down'>>({});
+  const prevTickPricesRef = React.useRef<Record<string, number>>({});
+
+  React.useEffect(() => {
+    const prev = prevTickPricesRef.current;
+    const changes: Record<string, 'up' | 'down'> = {};
+    for (const [sym, tick] of Object.entries(liveTicks)) {
+      const oldPrice = prev[sym];
+      if (oldPrice !== undefined && tick.price !== oldPrice) {
+        changes[sym] = tick.price > oldPrice ? 'up' : 'down';
+      }
+      prev[sym] = tick.price;
+    }
+    const keys = Object.keys(changes);
+    if (keys.length === 0) return;
+    setFlashBySymbol((curr) => ({ ...curr, ...changes }));
+    const timer = window.setTimeout(() => {
+      setFlashBySymbol((curr) => {
+        const next = { ...curr };
+        for (const k of keys) delete next[k];
+        return next;
+      });
+    }, 550);
+    return () => window.clearTimeout(timer);
+  }, [liveTicks]);
 
   const activeGroup = useMemo(
     () => groups.find((g) => g.id === activeGroupId) ?? groups[0] ?? null,
@@ -509,7 +538,15 @@ export const WatchlistRail: React.FC = () => {
 
                 {/* Right Block: Price / % Chg · 21D RV */}
                 <div className="text-right shrink-0 min-w-[74px]">
-                  <div className="font-mono text-[12px] font-medium tabular-nums text-[var(--text-primary)] leading-tight">
+                  <div
+                    className={`font-mono text-[12px] font-medium tabular-nums leading-tight transition-colors duration-300 ${
+                      flashBySymbol[sym] === 'up'
+                        ? 'text-[var(--pos)]'
+                        : flashBySymbol[sym] === 'down'
+                          ? 'text-[var(--neg)]'
+                          : 'text-[var(--text-primary)]'
+                    }`}
+                  >
                     {price !== null ? formatWatchPrice(price) : '—'}
                   </div>
                   <div className="font-mono text-[10px] tabular-nums leading-tight whitespace-nowrap">
@@ -531,8 +568,14 @@ export const WatchlistRail: React.FC = () => {
       <div className="h-6 px-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] font-mono text-[10px] text-[var(--text-muted)] shrink-0">
         <span className="tabular-nums">{sortedSymbols.length} SYM</span>
         <div className="flex items-center gap-1.5">
-          <StatusPill variant={provenance === 'LIVE' ? 'live' : 'cached'} className="!h-[16px] !text-[9px]">
-            {provenance}
+          {liveStreamEnabled && liveStreamStatus === 'live' && (
+            <span className="inline-block h-[5px] w-[5px] rounded-full bg-[var(--pos)] animate-pulse" title="Streaming live WebSocket ticks to watchlist" />
+          )}
+          <StatusPill
+            variant={liveStreamEnabled && liveStreamStatus === 'live' ? 'live' : provenance === 'LIVE' ? 'live' : 'cached'}
+            className="!h-[16px] !text-[9px]"
+          >
+            {liveStreamEnabled && liveStreamStatus === 'live' ? 'STREAM' : provenance}
           </StatusPill>
           <span className="tabular-nums">{lastRefreshed}</span>
         </div>

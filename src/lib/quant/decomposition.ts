@@ -309,17 +309,106 @@ export function computeMicrostructure(bars: OHLCVBar[], window = 21): Microstruc
 export interface DecompositionResult {
   observed: number[];
   trend: (number | null)[];
+  cyclical: (number | null)[];
   seasonal: (number | null)[];
   residual: (number | null)[];
   mode: 'additive' | 'multiplicative';
   period: number;
   trendStrength: number;
+  cyclicalStrength: number;
   seasonalStrength: number;
 }
 
 /**
- * Classical / STL-style decomposition on log prices (additive) or raw prices (multiplicative).
- * Uses centered moving average trend + periodic seasonal component + irregular residual.
+ * Exact O(n) Hodrick-Prescott filter via banded pentadiagonal Cholesky factorization.
+ * Solves (I + lambda * D^T D) * tau = y where D is the 2nd-difference operator.
+ */
+function hpFilter(y: number[], lambda: number): number[] {
+  const n = y.length;
+  if (n < 4 || !Number.isFinite(lambda) || lambda <= 0) return y.slice();
+
+  // Lower-triangular banded matrix A = I + lambda * D^T D (bandwidth 2)
+  // Row i stores main diagonal d[i], sub-1 e[i] (row i, col i-1), sub-2 f[i] (row i, col i-2)
+  const diag = new Float64Array(n);
+  const sub1 = new Float64Array(n);
+  const sub2 = new Float64Array(n);
+
+  for (let i = 0; i < n; i++) {
+    let d = 1;
+    let s1 = 0;
+    let s2 = 0;
+    if (i === 0 || i === n - 1) {
+      d += lambda;
+    } else if (i === 1 || i === n - 2) {
+      d += 5 * lambda;
+    } else {
+      d += 6 * lambda;
+    }
+    if (i >= 1) {
+      s1 = (i === 1 || i === n - 1) ? -2 * lambda : -4 * lambda;
+    }
+    if (i >= 2) {
+      s2 = lambda;
+    }
+    diag[i] = d;
+    sub1[i] = s1;
+    sub2[i] = s2;
+  }
+
+  // Banded LDL^T factorization (guaranteed SPD for all lambda >= 0)
+  const l1 = new Float64Array(n);
+  const l2 = new Float64Array(n);
+  const D = new Float64Array(n);
+
+  for (let i = 0; i < n; i++) {
+    let v = diag[i];
+    if (i >= 1) v -= l1[i] * l1[i] * D[i - 1];
+    if (i >= 2) v -= l2[i] * l2[i] * D[i - 2];
+    D[i] = Math.max(v, EPS);
+
+    if (i + 1 < n) {
+      let s = sub1[i + 1];
+      if (i >= 1) s -= l1[i] * l2[i + 1] * D[i - 1];
+      l1[i + 1] = s / D[i];
+    }
+    if (i + 2 < n) {
+      l2[i + 2] = sub2[i + 2] / D[i];
+    }
+  }
+
+  // Forward substitution: L * z = y
+  const z = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    let sum = y[i];
+    if (i >= 1) sum -= l1[i] * z[i - 1];
+    if (i >= 2) sum -= l2[i] * z[i - 2];
+    z[i] = sum;
+  }
+
+  // Diagonal solve: w = D^-1 * z
+  for (let i = 0; i < n; i++) {
+    z[i] /= D[i];
+  }
+
+  // Backward substitution: L^T * tau = w
+  const tau = new Array<number>(n);
+  for (let i = n - 1; i >= 0; i--) {
+    let sum = z[i];
+    if (i + 1 < n) sum -= l1[i + 1] * tau[i + 1];
+    if (i + 2 < n) sum -= l2[i + 2] * tau[i + 2];
+    tau[i] = sum;
+  }
+  return tau;
+}
+
+/**
+ * 4-component decomposition on log prices (additive) or raw prices (multiplicative):
+ * Observed = Trend + Cyclical + Seasonal + Residual (additive)
+ * Observed = Trend * Cyclical * Seasonal * Residual (multiplicative)
+ *
+ * Uses centered moving average to extract trend-cycle, Hodrick-Prescott filter
+ * (cutoff period ~4P) to separate long-run Trend from medium-term Cyclical swings,
+ * periodic phase averaging for Seasonal, and the exact remainder as Residual.
  */
 export function decomposeTimeSeries(
   values: number[],
@@ -332,8 +421,8 @@ export function decomposeTimeSeries(
     ? values.map((v) => (v > 0 ? Math.log(v) : NaN))
     : values.map((v) => (isFiniteNum(v) ? v : NaN));
 
-  // Centered moving average for trend
-  const trend: (number | null)[] = new Array(n).fill(null);
+  // Centered moving average for Trend-Cycle (TC)
+  const trendCycle: (number | null)[] = new Array(n).fill(null);
   const half = Math.floor(p / 2);
   for (let i = half; i < n - half; i++) {
     let sum = 0;
@@ -345,14 +434,47 @@ export function decomposeTimeSeries(
       sum += y[j] * w;
       cnt += w;
     }
-    if (cnt > p * 0.5) trend[i] = sum / cnt;
+    if (cnt > p * 0.5) trendCycle[i] = sum / cnt;
   }
 
-  // Detrended series
+  // Split Trend-Cycle into long-run Trend (HP filter) + medium-term Cyclical component
+  const tcIndices: number[] = [];
+  const tcValues: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const tc = trendCycle[i];
+    if (tc !== null && Number.isFinite(tc)) {
+      tcIndices.push(i);
+      tcValues.push(tc);
+    }
+  }
+
+  const trend: (number | null)[] = new Array(n).fill(null);
+  const cyclical: (number | null)[] = new Array(n).fill(null);
+
+  // Half-power cutoff at ~4 * period => lambda = (2 * period / pi)^4
+  const lambda = Math.max(4, Math.min(1e7, Math.pow((2 * p) / Math.PI, 4)));
+  const smoothTrend = hpFilter(tcValues, lambda);
+
+  for (let k = 0; k < tcIndices.length; k++) {
+    const idx = tcIndices[k];
+    const tc = tcValues[k];
+    let tr = smoothTrend[k];
+    if (mode === 'additive') {
+      trend[idx] = tr;
+      cyclical[idx] = tc - tr;
+    } else {
+      // Keep multiplicative trend safely positive when prices are positive
+      if (tc > 0 && tr <= EPS) tr = tc;
+      trend[idx] = tr;
+      cyclical[idx] = Math.abs(tr) > EPS ? tc / tr : 1;
+    }
+  }
+
+  // Detrended (from Trend-Cycle) for pure periodic seasonal factor extraction
   const detrended: (number | null)[] = y.map((v, i) => {
-    if (!isFiniteNum(v) || trend[i] === null) return null;
-    if (mode === 'additive') return v - trend[i]!;
-    return Math.abs(trend[i]!) > EPS ? v / trend[i]! : null;
+    if (!isFiniteNum(v) || trendCycle[i] === null) return null;
+    if (mode === 'additive') return v - trendCycle[i]!;
+    return Math.abs(trendCycle[i]!) > EPS ? v / trendCycle[i]! : null;
   });
 
   // Average seasonal factor by phase
@@ -372,25 +494,31 @@ export function decomposeTimeSeries(
   const seasonal: (number | null)[] = new Array(n).fill(null);
   const residual: (number | null)[] = new Array(n).fill(null);
   const residArr: number[] = [];
-  const detrendArr: number[] = [];
-  const deseasonArr: number[] = [];
+  const trendResidArr: number[] = [];
+  const cyclicalResidArr: number[] = [];
+  const seasonalResidArr: number[] = [];
 
   for (let i = 0; i < n; i++) {
     seasonal[i] = normSeason[i % p];
-    if (isFiniteNum(y[i]) && trend[i] !== null) {
+    const tr = trend[i];
+    const cy = cyclical[i];
+    const se = seasonal[i];
+    if (isFiniteNum(y[i]) && tr !== null && cy !== null && se !== null) {
       if (mode === 'additive') {
-        const r = y[i] - trend[i]! - seasonal[i]!;
+        const r = y[i] - tr - cy - se;
         residual[i] = r;
         residArr.push(r);
-        detrendArr.push(y[i] - trend[i]!);
-        deseasonArr.push(y[i] - seasonal[i]!);
+        trendResidArr.push(tr + r);
+        cyclicalResidArr.push(cy + r);
+        seasonalResidArr.push(se + r);
       } else {
-        const denom = trend[i]! * Math.max(Math.abs(seasonal[i]!), EPS);
-        const r = y[i] / denom;
+        const denom = tr * Math.max(Math.abs(cy), EPS) * Math.max(Math.abs(se), EPS);
+        const r = Math.abs(denom) > EPS ? y[i] / denom : 1;
         residual[i] = r;
         residArr.push(r - 1);
-        detrendArr.push(y[i] / Math.max(Math.abs(trend[i]!), EPS) - 1);
-        deseasonArr.push(y[i] / Math.max(Math.abs(seasonal[i]!), EPS));
+        trendResidArr.push(tr * r);
+        cyclicalResidArr.push(cy * r - 1);
+        seasonalResidArr.push(se * r - 1);
       }
     }
   }
@@ -404,17 +532,20 @@ export function decomposeTimeSeries(
   };
 
   const varR = varOf(residArr);
-  const trendStrength = Math.max(0, Math.min(1, 1 - varR / varOf(deseasonArr)));
-  const seasonalStrength = Math.max(0, Math.min(1, 1 - varR / varOf(detrendArr)));
+  const trendStrength = Math.max(0, Math.min(1, 1 - varR / varOf(trendResidArr)));
+  const cyclicalStrength = Math.max(0, Math.min(1, 1 - varR / varOf(cyclicalResidArr)));
+  const seasonalStrength = Math.max(0, Math.min(1, 1 - varR / varOf(seasonalResidArr)));
 
   return {
     observed: y,
     trend,
+    cyclical,
     seasonal,
     residual,
     mode,
     period: p,
     trendStrength,
+    cyclicalStrength,
     seasonalStrength,
   };
 }

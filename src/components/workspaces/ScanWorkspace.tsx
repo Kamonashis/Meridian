@@ -10,6 +10,7 @@ import {
 import type { EChartsCoreOption } from 'echarts';
 import { useShallow } from 'zustand/react/shallow';
 import type { EquationItem, ThemeMode } from '../../lib/quant/types';
+import { formatRegimeLabel, getRegimeColor } from '../../lib/quant/regimes';
 import {
   UNIVERSE_REGISTRY,
   type UniverseId,
@@ -477,12 +478,17 @@ export const ScanWorkspace: React.FC<ScanWorkspaceProps> = ({ theme }) => {
       key: 'regime',
       header: 'Regime',
       render: (r) =>
-        r.regime === 2 ? (
-          <StatusPill variant="fail">STRESS</StatusPill>
-        ) : r.regime === 0 ? (
-          <StatusPill variant="live">LOW</StatusPill>
-        ) : r.regime === 1 ? (
-          <StatusPill variant="cached">NORM</StatusPill>
+        r.regime !== null && r.regime !== undefined ? (
+          <span
+            className="inline-flex items-center gap-1 font-mono text-[10px] font-semibold px-1.5 h-[18px] rounded-[2px] border"
+            style={{
+              color: getRegimeColor(r.regime, 3, theme),
+              borderColor: getRegimeColor(r.regime, 3, theme),
+            }}
+          >
+            <span className="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: getRegimeColor(r.regime, 3, theme) }} />
+            {formatRegimeLabel(r.regime)}
+          </span>
         ) : (
           '—'
         ),
@@ -775,7 +781,13 @@ export const ScanWorkspace: React.FC<ScanWorkspaceProps> = ({ theme }) => {
                   }}
                   className="accent-[var(--accent-primary)]"
                 />
-                <span>{r === 0 ? 'LOW' : r === 1 ? 'NORM' : 'STRESS'}</span>
+                <span
+                  className="inline-flex items-center gap-1 font-semibold"
+                  style={{ color: getRegimeColor(r, 3, theme) }}
+                >
+                  <span className="h-[5px] w-[5px] rounded-full" style={{ backgroundColor: getRegimeColor(r, 3, theme) }} />
+                  {formatRegimeLabel(r)}
+                </span>
               </label>
             ))}
             <label className="inline-flex items-center gap-1 font-mono text-[10px] text-[var(--text-secondary)] cursor-pointer">
@@ -839,10 +851,11 @@ export const ScanWorkspace: React.FC<ScanWorkspaceProps> = ({ theme }) => {
       </TerminalPanel>
 
       {/* Bottom 2-Column: Scatter Explorer + Sector Contagion Table */}
-      <TerminalGrid cols="grid-cols-1 lg:grid-cols-2">
+      <TerminalGrid cols="grid-cols-1 xl:grid-cols-12">
         <TerminalPanel
           title="Regime Scatter"
           subtitle="EM GMM regimes"
+          className="xl:col-span-7"
           right={
             <div className="flex items-center gap-1.5 font-mono text-[10px]">
               <select
@@ -862,12 +875,13 @@ export const ScanWorkspace: React.FC<ScanWorkspaceProps> = ({ theme }) => {
             </div>
           }
         >
-          <SyncedChart option={scatterOption} height={260} testId="scan-scatter-chart" />
+          <SyncedChart option={scatterOption} height={320} testId="scan-scatter-chart" />
         </TerminalPanel>
 
         <TerminalPanel
           title="Sector Breadth & Contagion"
           subtitle="Click a sector row to filter constituent matrix"
+          className="xl:col-span-5"
           right={
             selectedSector ? (
               <button
@@ -884,7 +898,7 @@ export const ScanWorkspace: React.FC<ScanWorkspaceProps> = ({ theme }) => {
             columns={sectorCols}
             rows={sectorSummaries}
             rowKey={(s) => s.sector}
-            maxHeight="260px"
+            maxHeight="340px"
             onRowClick={(s) => setSelectedSector((prev) => (prev === s.sector ? null : s.sector))}
           />
         </TerminalPanel>

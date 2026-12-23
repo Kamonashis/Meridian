@@ -629,7 +629,7 @@ export const HedgeWorkspace: React.FC<HedgeWorkspaceProps> = ({
       animation: false,
       backgroundColor: 'transparent',
       textStyle: { fontFamily: TERMINAL_MONO_STACK, fontSize: 10, color: t.textSecondary },
-      grid: { top: 14, left: 48, right: 12, bottom: 24 },
+      grid: { top: 14, left: 48, right: 26, bottom: 24 },
       tooltip: {
         trigger: 'axis',
         confine: true,
@@ -931,9 +931,9 @@ export const HedgeWorkspace: React.FC<HedgeWorkspaceProps> = ({
         />
       </KpiStrip>
 
-      {/* Main Asymmetric Layout (8 cols Charts / 4 cols Horserace + Distribution + Parameters) */}
+      {/* Main Asymmetric Layout: Hero Path + Side Rule Horserace / Dist, then paired 6/6 analytics */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
-        {/* Left Column: 3 Synchronized Charts */}
+        {/* Top Left (8 cols): Hero Underlying Path & Net P&L */}
         <div className="xl:col-span-8 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
           <TerminalPanel
             title={`${history.meta.symbol} Underlying Path & Net P&L`}
@@ -949,52 +949,54 @@ export const HedgeWorkspace: React.FC<HedgeWorkspaceProps> = ({
           >
             <SyncedChart
               option={pane1Option}
-              height={260}
+              height={340}
               syncGroup={MASTER_SYNC_GROUP}
               theme={theme}
               testId="hedge-spot-pnl-chart"
             />
           </TerminalPanel>
 
-          <TerminalPanel
-            title="Cumulative Greek P&L Attribution"
-            subtitle="Gamma Capture vs Theta Carry + Vega/Vanna + Slippage + Residual"
-            legend={[
-              { label: 'Gamma', color: t.pos },
-              { label: 'Theta', color: t.neg },
-              { label: 'Vega/Vanna', color: t.series[3] },
-              { label: 'Cost', color: t.warn },
-              { label: 'Residual', color: t.series[4] },
-            ]}
-            noPadding
-          >
-            <SyncedChart
-              option={pane2Option}
-              height={220}
-              syncGroup={MASTER_SYNC_GROUP}
-              theme={theme}
-              testId="hedge-greek-attribution-chart"
-            />
-          </TerminalPanel>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-px bg-[var(--bg-seam)]">
+            <TerminalPanel
+              title="Greek P&L Attribution"
+              subtitle="Γ vs Θ + Vega + Cost"
+              legend={[
+                { label: 'Gamma', color: t.pos },
+                { label: 'Theta', color: t.neg },
+                { label: 'Vega/Vanna', color: t.series[3] },
+                { label: 'Cost', color: t.warn },
+                { label: 'Residual', color: t.series[4] },
+              ]}
+              noPadding
+            >
+              <SyncedChart
+                option={pane2Option}
+                height={260}
+                syncGroup={MASTER_SYNC_GROUP}
+                theme={theme}
+                testId="hedge-greek-attribution-chart"
+              />
+            </TerminalPanel>
 
-          <TerminalPanel
-            title="Net Delta Drift & Rebalancing Band Envelope"
-            subtitle="Pre-trade Δ vs dynamic ±Band and post-trade hedge share inventory"
-            legend={[
-              { label: 'Pre-Trade Δ', color: t.accentPrimary },
-              { label: '±Band', color: t.textMuted },
-              { label: 'Shares Held', color: t.series[3] },
-            ]}
-            noPadding
-          >
-            <SyncedChart
-              option={pane3Option}
-              height={180}
-              syncGroup={MASTER_SYNC_GROUP}
-              theme={theme}
-              testId="hedge-delta-band-chart"
-            />
-          </TerminalPanel>
+            <TerminalPanel
+              title="Net Delta & Band"
+              subtitle="Pre-trade Δ vs ±Band"
+              legend={[
+                { label: 'Pre-Trade Δ', color: t.accentPrimary },
+                { label: '±Band', color: t.textMuted },
+                { label: 'Shares Held', color: t.series[3] },
+              ]}
+              noPadding
+            >
+              <SyncedChart
+                option={pane3Option}
+                height={260}
+                syncGroup={MASTER_SYNC_GROUP}
+                theme={theme}
+                testId="hedge-delta-band-chart"
+              />
+            </TerminalPanel>
+          </div>
         </div>
 
         {/* Right Column: Rule Horserace + Distribution + Structure & Friction Controls */}
@@ -1035,7 +1037,7 @@ export const HedgeWorkspace: React.FC<HedgeWorkspaceProps> = ({
           >
             <SyncedChart
               option={distChartOption}
-              height={200}
+              height={240}
               theme={theme}
               testId="hedge-dist-chart"
             />

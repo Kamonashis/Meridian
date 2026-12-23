@@ -15,9 +15,10 @@ export interface CapturedChart {
 interface RegistryEntry {
   id: string;
   title: string;
-  instance: ECharts;
-  getOption: () => EChartsCoreOption;
+  instance?: ECharts;
+  getOption?: () => EChartsCoreOption;
   getTheme: () => ThemeMode;
+  captureCanvas?: () => { dataUrl: string; width: number; height: number } | null;
   order: number;
 }
 
@@ -27,6 +28,12 @@ export interface ChartRegistryApi {
     title: string,
     instance: ECharts,
     getOption: () => EChartsCoreOption,
+    getTheme: () => ThemeMode,
+  ) => void;
+  registerCanvas: (
+    id: string,
+    title: string,
+    captureCanvas: () => { dataUrl: string; width: number; height: number } | null,
     getTheme: () => ThemeMode,
   ) => void;
   unregister: (id: string) => void;
@@ -161,39 +168,63 @@ export const ChartRegistryProvider: React.FC<{ children: React.ReactNode }> = ({
         order: prev?.order ?? ++seqRef.current,
       });
     },
+    registerCanvas: (id, title, captureCanvas, getTheme) => {
+      const prev = mapRef.current.get(id);
+      mapRef.current.set(id, {
+        id,
+        title,
+        captureCanvas,
+        getTheme,
+        order: prev?.order ?? ++seqRef.current,
+      });
+    },
     unregister: (id) => {
       mapRef.current.delete(id);
     },
     getRegisteredCount: () => {
       let count = 0;
       for (const entry of mapRef.current.values()) {
-        if (!entry.instance.isDisposed()) count += 1;
+        if (entry.captureCanvas) count += 1;
+        else if (entry.instance && !entry.instance.isDisposed()) count += 1;
       }
       return count;
     },
     getRegisteredTitles: () => {
       return Array.from(mapRef.current.values())
-        .filter((e) => !e.instance.isDisposed())
+        .filter((e) => e.captureCanvas || (e.instance && !e.instance.isDisposed()))
         .sort((a, b) => a.order - b.order)
         .map((e) => e.title);
     },
     captureWorkspaceCharts: (printTheme) => {
       const entries = Array.from(mapRef.current.values())
-        .filter((e) => !e.instance.isDisposed())
+        .filter((e) => e.captureCanvas || (e.instance && !e.instance.isDisposed()))
         .sort((a, b) => a.order - b.order);
 
       const bg = printTheme === 'light' ? '#ffffff' : '#0d1119';
       const captured: CapturedChart[] = [];
 
       for (const entry of entries) {
-        const w = entry.instance.getWidth();
-        const h = entry.instance.getHeight();
+        if (entry.captureCanvas) {
+          try {
+            const shot = entry.captureCanvas();
+            if (shot && shot.width > 0 && shot.height > 0 && shot.dataUrl.startsWith('data:image/png')) {
+              captured.push({ id: entry.id, title: entry.title, dataUrl: shot.dataUrl, width: shot.width, height: shot.height });
+            }
+          } catch {
+            // Skip failed canvas capture
+          }
+          continue;
+        }
+        const inst = entry.instance;
+        if (!inst) continue;
+        const w = inst.getWidth();
+        const h = inst.getHeight();
         if (w <= 0 || h <= 0) continue;
 
         let dataUrl: string | null = null;
         if (entry.getTheme() === printTheme) {
           try {
-            dataUrl = entry.instance.getDataURL({
+            dataUrl = inst.getDataURL({
               type: 'png',
               pixelRatio: 2,
               backgroundColor: bg,
@@ -202,7 +233,7 @@ export const ChartRegistryProvider: React.FC<{ children: React.ReactNode }> = ({
           } catch {
             dataUrl = null;
           }
-        } else {
+        } else if (entry.getOption) {
           const printOpt = adaptOptionColors(entry.getOption(), printTheme) as EChartsCoreOption;
           dataUrl = renderOptionToDataUrl(printOpt, w, h, printTheme);
         }

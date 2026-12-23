@@ -21,7 +21,26 @@ import {
 } from '../../lib/quant/decomposition';
 import { computeLogReturns, computeMoments } from '../../lib/quant/stats';
 import { classifyVolatilityRegimes, fitGarch11 } from '../../lib/quant/volatility';
+import {
+  formatRegimeLabel,
+  getRegimeColor,
+  getRegimeTint,
+  periodsPerYearForInterval,
+} from '../../lib/quant/regimes';
+import { LineStyle, type SeriesMarker, type Time } from 'lightweight-charts';
 import { SyncedChart } from '../charts/SyncedChart';
+import {
+  LightweightChart,
+  type LightweightPriceLineDef,
+  type LightweightSeriesDef,
+} from '../charts/LightweightChart';
+import {
+  buildRegimeBands,
+  normalizeUniqueTimes,
+  parseBarTime,
+  timeToKey,
+  toLinePoints,
+} from '../charts/lightweightAdapter';
 import { KpiStrip, Panel, ToggleChip } from '../terminal/Panel';
 import { EquationDrawer } from '../terminal/EquationDrawer';
 import { SegmentedControl } from '../ui/SegmentedControl';
@@ -30,8 +49,6 @@ import {
   TERMINAL_MONO_STACK,
   TERMINAL_TOKENS,
   buildTerminalTooltip,
-  getMinimalDataZoom,
-  getRightYAxisDefaults,
   getTerminalXAxisDefaults,
 } from '../../lib/charts/terminal-theme';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
@@ -63,10 +80,12 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
   const [showEvents, setShowEvents] = useState(true);
   const [showGarchRegimes, setShowGarchRegimes] = useState(true);
   const [showDollarVol, setShowDollarVol] = useState(false);
+  const [clipVolOutliers, setClipVolOutliers] = useState(true);
 
   const [addedToStress, setAddedToStress] = useState(false);
 
   const quantContext = useQuantStore((s) => s.quantContext);
+  const regimeCount = useQuantStore((s) => s.regimeCount);
   const regimeFilter = useQuantStore((s) => s.regimeFilter);
   const showOptionsLevelsOnTape = useQuantStore((s) => s.showOptionsLevelsOnTape);
   const addActiveTickerToBook = useQuantStore((s) => s.addActiveTickerToBook);
@@ -75,8 +94,6 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
   const p = getChartPalette(theme);
   const t = TERMINAL_TOKENS[theme];
   const xDefaults = useMemo(() => getTerminalXAxisDefaults(theme), [theme]);
-  const yRight = useMemo(() => getRightYAxisDefaults(theme, 'right'), [theme]);
-  const yLeft = useMemo(() => getRightYAxisDefaults(theme, 'left'), [theme]);
   const bars = history.bars;
   const currency = history.meta.currency || 'USD';
 
@@ -214,23 +231,29 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
 
   const garchRegimeData = useMemo(() => {
     const n = derived.dates.length;
-    if (n < 21) {
+    const ppy = periodsPerYearForInterval(history.meta.interval);
+    if (n < Math.max(21, regimeCount * 4)) {
+      const fallbackMeans = Array.from({ length: regimeCount }, (_, s) => 0.12 + (0.34 * s) / Math.max(1, regimeCount - 1));
       return {
         alignedVol: new Array<number | null>(n).fill(null),
-        regimes: new Array<0 | 1 | 2 | null>(n).fill(null),
-        thresholds: [0.2, 0.32] as [number, number],
-        counts: [0, 0, 0] as [number, number, number],
+        regimes: new Array<number | null>(n).fill(null),
+        thresholds: Array.from({ length: regimeCount - 1 }, (_, s) => Math.sqrt(fallbackMeans[s] * fallbackMeans[s + 1])),
+        counts: new Array<number>(regimeCount).fill(0),
         validTotal: 0,
-        latestState: null as 0 | 1 | 2 | null,
+        latestState: null as number | null,
         latestVol: null as number | null,
       };
     }
-    const useCtx = quantContext && quantContext.garchVol.length + 1 === n;
-    const rawGarch = useCtx ? quantContext.garchVol : fitGarch11(derived.rets).series;
+    const useCtx =
+      quantContext &&
+      quantContext.garchVol.length + 1 === n &&
+      quantContext.interval === history.meta.interval &&
+      quantContext.regimeCount === regimeCount;
+    const rawGarch = useCtx ? quantContext.garchVol : fitGarch11(derived.rets, ppy).series;
     const alignedVol: (number | null)[] = [null, ...rawGarch];
-    const classified = classifyVolatilityRegimes(alignedVol);
-    const validTotal = classified.counts[0] + classified.counts[1] + classified.counts[2];
-    let latestState: 0 | 1 | 2 | null = null;
+    const classified = classifyVolatilityRegimes(alignedVol, regimeCount);
+    const validTotal = classified.counts.reduce((sum, c) => sum + c, 0);
+    let latestState: number | null = null;
     let latestVol: number | null = null;
     for (let i = n - 1; i >= 0; i--) {
       if (latestState === null && classified.regimes[i] !== null) latestState = classified.regimes[i];
@@ -246,269 +269,241 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
       latestState,
       latestVol,
     };
-  }, [derived.dates.length, derived.rets, quantContext]);
+  }, [derived.dates.length, derived.rets, quantContext, history.meta.interval, regimeCount]);
 
-  const mainOption = useMemo<EChartsCoreOption>(() => {
-    const series: Record<string, unknown>[] = [];
-    // GARCH(1,1) volatility regime background shading (3-state EM GMM on conditional log-vol)
-    const regimeAreas: [{ xAxis: string; itemStyle: { color: string } }, { xAxis: string }][] = [];
-    const activeRegimes = showGarchRegimes && garchRegimeData.validTotal > 0
-      ? garchRegimeData.regimes
-      : (quantContext && quantContext.barRegimes.length === derived.dates.length ? quantContext.barRegimes : null);
-    if (activeRegimes && (showGarchRegimes || regimeFilter !== 'ALL')) {
-      const getTint = (state: 0 | 1 | 2): string | null => {
-        if (regimeFilter !== 'ALL' && state !== regimeFilter) return null;
-        const emphasized = regimeFilter !== 'ALL';
-        if (state === 0) {
-          return theme === 'dark'
-            ? (emphasized ? 'rgba(18, 184, 134, 0.14)' : 'rgba(18, 184, 134, 0.085)')
-            : (emphasized ? 'rgba(11, 122, 75, 0.11)' : 'rgba(11, 122, 75, 0.07)');
-        }
-        if (state === 1) {
-          return theme === 'dark'
-            ? (emphasized ? 'rgba(34, 184, 207, 0.11)' : 'rgba(34, 184, 207, 0.055)')
-            : (emphasized ? 'rgba(14, 116, 144, 0.09)' : 'rgba(14, 116, 144, 0.045)');
-        }
-        return theme === 'dark'
-          ? (emphasized ? 'rgba(240, 68, 82, 0.18)' : 'rgba(240, 68, 82, 0.13)')
-          : (emphasized ? 'rgba(201, 42, 62, 0.14)' : 'rgba(201, 42, 62, 0.105)');
-      };
-
-      let runStart = -1;
-      let runState: 0 | 1 | 2 | null = null;
-      for (let i = 0; i <= derived.dates.length; i++) {
-        const st = i < derived.dates.length ? activeRegimes[i] : null;
-        if (st !== runState) {
-          if (runState !== null && runStart !== -1) {
-            const color = getTint(runState);
-            if (color) {
-              const endIdx = Math.min(derived.dates.length - 1, i);
-              regimeAreas.push([
-                { xAxis: derived.dates[runStart], itemStyle: { color } },
-                { xAxis: derived.dates[endIdx] },
-              ]);
-            }
-          }
-          runStart = st !== null ? i : -1;
-          runState = st;
-        }
-      }
+  const lwTimes = useMemo<Time[]>(() => {
+    const out: Time[] = [];
+    for (let i = 0; i < derived.dates.length; i++) {
+      const parsed = parseBarTime(derived.dates[i]);
+      out.push(parsed ?? (`${derived.dates[i].slice(0, 10)}` as Time));
     }
+    return out;
+  }, [derived.dates]);
 
-    // Optional options-implied levels overlay (Zero-Gamma Flip, Call Wall, Put Wall)
-    const levelLines: Record<string, unknown>[] = [];
+  const timeRegimeLookup = useMemo(() => {
+    const map = new Map<string, { state: number | null; vol: number | null }>();
+    for (let i = 0; i < lwTimes.length; i++) {
+      map.set(timeToKey(lwTimes[i]), {
+        state: garchRegimeData.regimes[i] ?? null,
+        vol: garchRegimeData.alignedVol[i] ?? null,
+      });
+    }
+    return map;
+  }, [lwTimes, garchRegimeData]);
+
+  const mainRegimeBands = useMemo(() => {
+    const activeRegimes =
+      showGarchRegimes && garchRegimeData.validTotal > 0
+        ? garchRegimeData.regimes
+        : quantContext && quantContext.barRegimes.length === derived.dates.length
+          ? quantContext.barRegimes
+          : null;
+    if (!activeRegimes || (!showGarchRegimes && regimeFilter === 'ALL')) return [];
+    return buildRegimeBands(lwTimes, activeRegimes, (state) => {
+      if (regimeFilter !== 'ALL' && state !== regimeFilter) return null;
+      return getRegimeTint(state, regimeCount, theme, regimeFilter !== 'ALL');
+    });
+  }, [showGarchRegimes, garchRegimeData, quantContext, derived.dates.length, regimeFilter, lwTimes, regimeCount, theme]);
+
+  const mainSeries = useMemo<LightweightSeriesDef[]>(() => {
+    const out: LightweightSeriesDef[] = [];
+    const priceLines: LightweightPriceLineDef[] = [];
     const optTel = quantContext?.optionsTelemetry;
     if (showOptionsLevelsOnTape && priceMode !== 'totalReturn' && optTel) {
       if (optTel.zeroGammaFlip && optTel.zeroGammaFlip > 0) {
-        levelLines.push({
-          yAxis: optTel.zeroGammaFlip,
-          name: 'γ-Flip',
-          lineStyle: { color: p.amber, type: 'dashed', width: 1.3 },
-          label: { show: true, position: 'insideEndTop', color: p.amber, fontSize: 9, formatter: `γ-Flip ${fmtNum(optTel.zeroGammaFlip, 1)}` },
+        priceLines.push({
+          price: optTel.zeroGammaFlip,
+          title: `γ-Flip ${fmtNum(optTel.zeroGammaFlip, 1)}`,
+          color: p.amber,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
         });
       }
       if (optTel.callWall && optTel.callWall > 0) {
-        levelLines.push({
-          yAxis: optTel.callWall,
-          name: 'Call Wall',
-          lineStyle: { color: p.emerald, type: 'dotted', width: 1.25 },
-          label: { show: true, position: 'insideEndTop', color: p.emerald, fontSize: 9, formatter: `CW ${fmtNum(optTel.callWall, 1)}` },
+        priceLines.push({
+          price: optTel.callWall,
+          title: `CW ${fmtNum(optTel.callWall, 1)}`,
+          color: p.emerald,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
         });
       }
       if (optTel.putWall && optTel.putWall > 0) {
-        levelLines.push({
-          yAxis: optTel.putWall,
-          name: 'Put Wall',
-          lineStyle: { color: p.rose, type: 'dotted', width: 1.25 },
-          label: { show: true, position: 'insideEndBottom', color: p.rose, fontSize: 9, formatter: `PW ${fmtNum(optTel.putWall, 1)}` },
+        priceLines.push({
+          price: optTel.putWall,
+          title: `PW ${fmtNum(optTel.putWall, 1)}`,
+          color: p.rose,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+        });
+      }
+      if (optTel.maxPain && optTel.maxPain > 0) {
+        priceLines.push({
+          price: optTel.maxPain,
+          title: `MP ${fmtNum(optTel.maxPain, 1)}`,
+          color: p.violet,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+        });
+      }
+      if (optTel.expectedMoveUpper && optTel.expectedMoveUpper > 0) {
+        priceLines.push({
+          price: optTel.expectedMoveUpper,
+          title: `EM+ ${fmtNum(optTel.expectedMoveUpper, 1)}`,
+          color: p.cyan,
+          lineWidth: 1,
+          lineStyle: LineStyle.SparseDotted,
+        });
+      }
+      if (optTel.expectedMoveLower && optTel.expectedMoveLower > 0) {
+        priceLines.push({
+          price: optTel.expectedMoveLower,
+          title: `EM− ${fmtNum(optTel.expectedMoveLower, 1)}`,
+          color: p.cyan,
+          lineWidth: 1,
+          lineStyle: LineStyle.SparseDotted,
         });
       }
     }
 
-    const markAreaCfg = regimeAreas.length > 0 ? { silent: true, z: 0, data: regimeAreas } : undefined;
-    const markLineCfg = levelLines.length > 0 ? { silent: true, symbol: 'none', data: levelLines } : undefined;
+    const markers: SeriesMarker<Time>[] = derived.markers
+      .map((m) => {
+        const idx = m.coord[0];
+        const tVal = lwTimes[idx];
+        if (tVal === undefined) return null;
+        return {
+          time: tVal,
+          position: m.labelText === 'D' ? ('belowBar' as const) : ('aboveBar' as const),
+          shape: m.labelText === 'E' ? ('circle' as const) : ('square' as const),
+          color: m.color,
+          text: m.labelText,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => {
+        const ak = typeof a.time === 'number' ? a.time : Date.parse(`${a.time}T00:00:00Z`) / 1000;
+        const bk = typeof b.time === 'number' ? b.time : Date.parse(`${b.time}T00:00:00Z`) / 1000;
+        return ak - bk;
+      });
+
+    const priceFmt = (v: number) => (priceMode === 'totalReturn' ? v.toFixed(2) : fmtNum(v, 2));
 
     if (chartStyle === 'candle') {
-      series.push({
-        name: history.meta.symbol,
-        type: 'candlestick',
-        data: derived.ohlc,
-        itemStyle: {
-          color: p.up,
-          color0: p.down,
-          borderColor: p.up,
-          borderColor0: p.down,
-        },
-        markArea: markAreaCfg,
-        markLine: markLineCfg,
-        markPoint: derived.markers.length > 0 ? {
-          symbol: 'pin',
-          symbolSize: 22,
-          data: derived.markers.map((m) => ({
-            name: m.name,
-            coord: m.coord,
-            value: m.labelText,
-            itemStyle: { color: m.color },
-            label: { color: '#fff', fontSize: 9, fontWeight: 700 },
-            tooltip: { formatter: () => m.value },
+      out.push({
+        id: 'price',
+        label: history.meta.symbol,
+        kind: 'candlestick',
+        data: normalizeUniqueTimes(
+          derived.ohlc.map((o, i) => ({
+            time: lwTimes[i],
+            open: o[0],
+            high: o[3],
+            low: o[2],
+            close: o[1],
           })),
-        } : undefined,
+        ),
+        upColor: p.up,
+        downColor: p.down,
+        borderUpColor: p.up,
+        borderDownColor: p.down,
+        wickUpColor: p.up,
+        wickDownColor: p.down,
+        priceLines,
+        markers,
+        ohlcFormatter: (b) =>
+          `O ${priceFmt(b.open)} H ${priceFmt(b.high)} L ${priceFmt(b.low)} C ${priceFmt(b.close)}`,
       });
     } else if (chartStyle === 'ohlc') {
-      series.push({
-        name: history.meta.symbol,
-        type: 'custom',
-        renderItem: (_params: unknown, api: { value: (i: number) => number; coord: (v: [number, number]) => [number, number]; size: (v: [number, number]) => [number, number] }) => {
-          const x = api.coord([api.value(0), 0])[0];
-          const openPt = api.coord([api.value(0), api.value(1)]);
-          const closePt = api.coord([api.value(0), api.value(2)]);
-          const lowPt = api.coord([api.value(0), api.value(3)]);
-          const highPt = api.coord([api.value(0), api.value(4)]);
-          const halfW = Math.max(1, Math.min(4, api.size([1, 0])[0] * 0.35));
-          const col = api.value(2) >= api.value(1) ? p.up : p.down;
-          return {
-            type: 'group',
-            children: [
-              { type: 'line', shape: { x1: x, y1: highPt[1], x2: x, y2: lowPt[1] }, style: { stroke: col, lineWidth: 1 } },
-              { type: 'line', shape: { x1: x - halfW, y1: openPt[1], x2: x, y2: openPt[1] }, style: { stroke: col, lineWidth: 1 } },
-              { type: 'line', shape: { x1: x, y1: closePt[1], x2: x + halfW, y2: closePt[1] }, style: { stroke: col, lineWidth: 1 } },
-            ],
-          };
-        },
-        data: derived.ohlc.map((o, i) => [i, o[0], o[1], o[2], o[3]]),
-        markArea: markAreaCfg,
-        markLine: markLineCfg,
+      out.push({
+        id: 'price',
+        label: history.meta.symbol,
+        kind: 'bar',
+        data: normalizeUniqueTimes(
+          derived.ohlc.map((o, i) => ({
+            time: lwTimes[i],
+            open: o[0],
+            high: o[3],
+            low: o[2],
+            close: o[1],
+          })),
+        ),
+        upColor: p.up,
+        downColor: p.down,
+        priceLines,
+        markers,
+        ohlcFormatter: (b) =>
+          `O ${priceFmt(b.open)} H ${priceFmt(b.high)} L ${priceFmt(b.low)} C ${priceFmt(b.close)}`,
+      });
+    } else if (chartStyle === 'area') {
+      out.push({
+        id: 'price',
+        label: history.meta.symbol,
+        kind: 'area',
+        data: toLinePoints(lwTimes, derived.closes),
+        lineColor: p.amber,
+        topColor: theme === 'dark' ? 'rgba(229, 160, 13, 0.24)' : 'rgba(180, 105, 14, 0.20)',
+        bottomColor: 'rgba(229, 160, 13, 0.0)',
+        lineWidth: 2,
+        priceLines,
+        markers,
+        valueFormatter: priceFmt,
       });
     } else {
-      series.push({
-        name: history.meta.symbol,
-        type: 'line',
-        data: derived.closes,
-        showSymbol: false,
-        lineStyle: { color: p.amber, width: 1.7 },
-        markArea: markAreaCfg,
-        markLine: markLineCfg,
-        areaStyle: chartStyle === 'area' ? {
-          color: {
-            type: 'linear',
-            x: 0, y: 0, x2: 0, y2: 1,
-            colorStops: [
-              { offset: 0, color: theme === 'dark' ? 'rgba(245, 158, 11, 0.24)' : 'rgba(180, 83, 9, 0.20)' },
-              { offset: 1, color: 'rgba(245, 158, 11, 0)' },
-            ],
-          },
-        } : undefined,
+      out.push({
+        id: 'price',
+        label: history.meta.symbol,
+        kind: 'line',
+        data: toLinePoints(lwTimes, derived.closes),
+        color: p.amber,
+        lineWidth: 2,
+        priceLines,
+        markers,
+        valueFormatter: priceFmt,
       });
     }
 
     if (showSMA) {
-      series.push(
-        { name: 'SMA 20', type: 'line', data: derived.sma20, showSymbol: false, lineStyle: { color: p.cyan, width: 1.2 } },
-        { name: 'SMA 50', type: 'line', data: derived.sma50, showSymbol: false, lineStyle: { color: p.amber, width: 1.2 } },
-        { name: 'SMA 200', type: 'line', data: derived.sma200, showSymbol: false, lineStyle: { color: p.indigo, width: 1.3 } },
+      out.push(
+        { id: 'sma20', label: 'SMA20', kind: 'line', data: toLinePoints(lwTimes, derived.sma20), color: p.cyan, lineWidth: 1, lastValueVisible: false, valueFormatter: priceFmt },
+        { id: 'sma50', label: 'SMA50', kind: 'line', data: toLinePoints(lwTimes, derived.sma50), color: p.amber, lineWidth: 1, lastValueVisible: false, valueFormatter: priceFmt },
+        { id: 'sma200', label: 'SMA200', kind: 'line', data: toLinePoints(lwTimes, derived.sma200), color: p.indigo, lineWidth: 1, lastValueVisible: false, valueFormatter: priceFmt },
       );
     }
     if (showEMA) {
-      series.push(
-        { name: 'EMA 20', type: 'line', data: derived.ema20, showSymbol: false, lineStyle: { color: p.emerald, width: 1.1, type: 'dashed' } },
-        { name: 'EMA 50', type: 'line', data: derived.ema50, showSymbol: false, lineStyle: { color: p.violet, width: 1.1, type: 'dashed' } },
+      out.push(
+        { id: 'ema20', label: 'EMA20', kind: 'line', data: toLinePoints(lwTimes, derived.ema20), color: p.emerald, lineWidth: 1, lineStyle: LineStyle.Dashed, lastValueVisible: false, valueFormatter: priceFmt },
+        { id: 'ema50', label: 'EMA50', kind: 'line', data: toLinePoints(lwTimes, derived.ema50), color: p.violet, lineWidth: 1, lineStyle: LineStyle.Dashed, lastValueVisible: false, valueFormatter: priceFmt },
       );
     }
     if (showBB) {
-      series.push(
-        { name: 'BB Upper', type: 'line', data: derived.bb.upper, showSymbol: false, lineStyle: { color: p.slate, width: 1, type: 'dotted' } },
-        { name: 'BB Lower', type: 'line', data: derived.bb.lower, showSymbol: false, lineStyle: { color: p.slate, width: 1, type: 'dotted' } },
+      out.push(
+        { id: 'bbu', label: 'BB+', kind: 'line', data: toLinePoints(lwTimes, derived.bb.upper), color: p.slate, lineWidth: 1, lineStyle: LineStyle.Dotted, lastValueVisible: false, valueFormatter: priceFmt },
+        { id: 'bbl', label: 'BB-', kind: 'line', data: toLinePoints(lwTimes, derived.bb.lower), color: p.slate, lineWidth: 1, lineStyle: LineStyle.Dotted, lastValueVisible: false, valueFormatter: priceFmt },
       );
     }
     if (showVWAP) {
-      series.push({ name: 'VWAP', type: 'line', data: derived.vwap, showSymbol: false, lineStyle: { color: '#ec4899', width: 1.25 } });
+      out.push({ id: 'vwap', label: 'VWAP', kind: 'line', data: toLinePoints(lwTimes, derived.vwap), color: '#ec4899', lineWidth: 1, lastValueVisible: false, valueFormatter: priceFmt });
     }
     if (showTWAP) {
-      series.push({ name: 'TWAP(20)', type: 'line', data: derived.twap, showSymbol: false, lineStyle: { color: '#eab308', width: 1.1, type: 'dotted' } });
+      out.push({ id: 'twap', label: 'TWAP', kind: 'line', data: toLinePoints(lwTimes, derived.twap), color: '#eab308', lineWidth: 1, lineStyle: LineStyle.Dotted, lastValueVisible: false, valueFormatter: priceFmt });
     }
 
-    return {
-      animation: false,
-      legend: {
-        type: 'scroll',
-        top: 2,
-        left: 10,
-        right: 60,
-        textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
-        itemWidth: 10,
-        itemHeight: 3,
-      },
-      tooltip: {
-        trigger: 'axis',
-        confine: true,
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        padding: 0,
-        extraCssText: 'box-shadow:none;',
-        axisPointer: {
-          type: 'cross',
-          lineStyle: { color: t.crosshair, width: 1, type: 'dashed' },
-          crossStyle: { color: t.crosshair, width: 1, type: 'dashed' },
-          label: {
-            backgroundColor: t.bgActive,
-            borderColor: t.borderStrong,
-            borderWidth: 1,
-            color: t.textPrimary,
-            fontFamily: TERMINAL_MONO_STACK,
-            fontSize: 10,
-            padding: [3, 6],
-            borderRadius: 2,
-          },
-        },
-        formatter: buildTerminalTooltip(
-          theme,
-          (val, name) => {
-            if (Array.isArray(val) && val.length >= 4 && name === history.meta.symbol) {
-              return `O ${fmtNum(Number(val[1]), 2)} · C ${fmtNum(Number(val[2]), 2)} · L ${fmtNum(Number(val[3]), 2)} · H ${fmtNum(Number(val[4]), 2)}`;
-            }
-            if (typeof val === 'number') return priceMode === 'totalReturn' ? val.toFixed(2) : fmtNum(val, 2);
-            return '—';
-          },
-          (entries) => {
-            const rawDate = String(entries[0]?.axisValueLabel ?? entries[0]?.axisValue ?? '');
-            if (!showGarchRegimes || garchRegimeData.validTotal === 0) return rawDate;
-            const idx = derived.dates.indexOf(rawDate);
-            if (idx < 0) return rawDate;
-            const st = garchRegimeData.regimes[idx];
-            const gv = garchRegimeData.alignedVol[idx];
-            if (st === null || gv === null) return rawDate;
-            const label = st === 0 ? 'LOW VOL' : st === 1 ? 'NORMAL' : 'STRESS';
-            return `${rawDate} · GARCH ${label} ${fmtPct(gv, 1)}`;
-          },
-        ),
-      },
-      grid: { left: 12, right: 60, top: 24, bottom: 44 },
-      xAxis: {
-        type: 'category',
-        data: derived.dates,
-        boundaryGap: true,
-        ...xDefaults,
-      },
-      yAxis: {
-        type: 'value',
-        scale: true,
-        ...yRight,
-        axisLabel: {
-          ...yRight.axisLabel,
-          formatter: (v: number) => (priceMode === 'totalReturn' ? v.toFixed(1) : fmtNum(v, 2)),
-        },
-      },
-      dataZoom: [
-        { type: 'inside', start: 0, end: 100 },
-        getMinimalDataZoom(theme, 0),
-      ],
-      series,
+    return out;
+  }, [derived, lwTimes, chartStyle, showSMA, showEMA, showBB, showVWAP, showTWAP, history.meta.symbol, p, priceMode, theme, quantContext, showOptionsLevelsOnTape]);
+
+  const tapeCrosshairSubtext = useMemo(() => {
+    if (!showGarchRegimes || garchRegimeData.validTotal === 0) return undefined;
+    return (time: Time) => {
+      const entry = timeRegimeLookup.get(timeToKey(time));
+      if (!entry || entry.state === null || entry.vol === null) return null;
+      return `R${formatRegimeLabel(entry.state)} · ${fmtPct(entry.vol, 1)}`;
     };
-  }, [derived, chartStyle, showSMA, showEMA, showBB, showVWAP, showTWAP, history.meta.symbol, p, t, xDefaults, yRight, priceMode, theme, quantContext, regimeFilter, showOptionsLevelsOnTape, showGarchRegimes, garchRegimeData]);
+  }, [showGarchRegimes, garchRegimeData.validTotal, timeRegimeLookup]);
 
   const vbpOption = useMemo<EChartsCoreOption>(() => ({
     animation: false,
-    grid: { left: 4, right: 6, top: 24, bottom: 44 },
+    legend: { top: 2, left: 10, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
+    grid: { left: 12, right: 56, top: 28, bottom: 26 },
     tooltip: {
       trigger: 'axis',
       confine: true,
@@ -519,13 +514,24 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
       axisPointer: { type: 'shadow' },
       formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtCompact(val) : '—')),
     },
-    xAxis: { type: 'value', show: false },
+    xAxis: {
+      type: 'value',
+      splitNumber: 3,
+      ...xDefaults,
+      axisLabel: {
+        ...xDefaults.axisLabel,
+        hideOverlap: true,
+        margin: 6,
+        formatter: (v: number) => (v === 0 ? '0' : fmtCompact(v).replace(/\.00([KMBT])/i, '$1').replace(/\.0([KMBT])/i, '$1')),
+      },
+    },
     yAxis: {
       type: 'category',
+      position: 'right',
       data: derived.vbp.map((b) => fmtNum(b.priceMid, 1)),
       axisLine: { show: false },
       axisTick: { show: false },
-      axisLabel: { show: false },
+      axisLabel: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
     },
     series: [
       {
@@ -543,141 +549,150 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
         itemStyle: { color: theme === 'dark' ? 'rgba(240, 68, 82, 0.48)' : 'rgba(201, 42, 62, 0.48)' },
       },
     ],
-  }), [derived.vbp, theme]);
+  }), [derived.vbp, theme, t, xDefaults]);
 
-  const volumeOption = useMemo<EChartsCoreOption>(() => ({
-    animation: false,
-    tooltip: {
-      trigger: 'axis',
-      confine: true,
-      backgroundColor: 'transparent',
-      borderWidth: 0,
-      padding: 0,
-      extraCssText: 'box-shadow:none;',
-      axisPointer: { type: 'shadow' },
-      formatter: buildTerminalTooltip(theme, (val) =>
-        typeof val === 'number' ? fmtCompact(val, showDollarVol ? '$' : '') : '—',
-      ),
-    },
-    grid: { left: 12, right: 60, top: 8, bottom: 20 },
-    xAxis: { type: 'category', data: derived.dates, ...xDefaults },
-    yAxis: {
-      type: 'value',
-      ...yRight,
-      splitNumber: 2,
-      axisLabel: { ...yRight.axisLabel, formatter: (v: number) => fmtCompact(v) },
-    },
-    dataZoom: [{ type: 'inside', start: 0, end: 100 }],
-    series: [
+  const volumeSeries = useMemo<LightweightSeriesDef[]>(() => {
+    const rawVals = bars.map((b) => (showDollarVol ? b.dollarVolume : b.volume));
+    const isIntraday = ['1m', '5m', '15m', '1h'].includes(history.meta.interval);
+    let capMax: number | null = null;
+    if (clipVolOutliers && isIntraday && rawVals.length >= 20) {
+      const sorted = rawVals.filter((v) => v > 0).sort((a, b) => a - b);
+      if (sorted.length >= 20) {
+        const p98 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.98))];
+        const maxVal = sorted[sorted.length - 1];
+        if (p98 > 0 && maxVal > p98 * 3.5) {
+          capMax = p98 * 1.15;
+        }
+      }
+    }
+    return [
       {
-        name: showDollarVol ? 'Dollar Vol' : 'Volume',
-        type: 'bar',
-        data: bars.map((b) => ({
-          value: showDollarVol ? b.dollarVolume : b.volume,
-          itemStyle: {
-            color: b.close >= b.open
-              ? (theme === 'dark' ? 'rgba(18,184,134,0.65)' : 'rgba(11,122,75,0.6)')
-              : (theme === 'dark' ? 'rgba(240,68,82,0.65)' : 'rgba(201,42,62,0.6)'),
-          },
-        })),
-      },
-    ],
-  }), [bars, derived.dates, showDollarVol, xDefaults, yRight, theme]);
-
-  const microOption = useMemo<EChartsCoreOption>(() => ({
-    animation: false,
-    legend: {
-      type: 'scroll',
-      top: 2,
-      left: 10,
-      right: 54,
-      textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
-      itemWidth: 10,
-      itemHeight: 3,
-    },
-    tooltip: {
-      trigger: 'axis',
-      confine: true,
-      backgroundColor: 'transparent',
-      borderWidth: 0,
-      padding: 0,
-      extraCssText: 'box-shadow:none;',
-      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtNum(val, 2) : '—')),
-    },
-    grid: { left: 48, right: 54, top: 44, bottom: 22 },
-    xAxis: { type: 'category', data: derived.dates, ...xDefaults },
-    yAxis: [
-      { type: 'value', name: 'bps / Z', nameGap: 8, nameTextStyle: { color: t.textMuted, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft, splitNumber: 3 },
-      { type: 'value', name: 'Amihud', nameGap: 8, nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitLine: { show: false }, splitNumber: 3 },
-    ],
-    dataZoom: [{ type: 'inside', start: 0, end: 100 }],
-    series: [
-      { name: 'CS Spread (bps)', type: 'line', yAxisIndex: 0, data: derived.micro.corwinSchultzSpread, showSymbol: false, lineStyle: { color: t.accentPrimary, width: 1.3 } },
-      { name: 'Vol Z-Score', type: 'bar', yAxisIndex: 0, data: derived.micro.volumeZScore, itemStyle: { color: theme === 'dark' ? 'rgba(167,139,250,0.32)' : 'rgba(109,40,217,0.22)' } },
-      { name: 'Amihud (×1e9)', type: 'line', yAxisIndex: 1, data: derived.micro.amihudIlliquidity, showSymbol: false, lineStyle: { color: t.series[3], width: 1.25 } },
-    ],
-  }), [derived.dates, derived.micro, t, xDefaults, yLeft, yRight, theme]);
-
-  const momentumOption = useMemo<EChartsCoreOption>(() => ({
-    animation: false,
-    legend: {
-      type: 'scroll',
-      top: 2,
-      left: 10,
-      right: 54,
-      textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
-      itemWidth: 10,
-      itemHeight: 3,
-    },
-    tooltip: {
-      trigger: 'axis',
-      confine: true,
-      backgroundColor: 'transparent',
-      borderWidth: 0,
-      padding: 0,
-      extraCssText: 'box-shadow:none;',
-      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtNum(val, 2) : '—')),
-    },
-    grid: { left: 42, right: 54, top: 44, bottom: 22 },
-    xAxis: { type: 'category', data: derived.dates, ...xDefaults },
-    yAxis: [
-      { type: 'value', min: 0, max: 100, name: 'RSI', nameGap: 8, nameTextStyle: { color: t.textMuted, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft, splitNumber: 3 },
-      { type: 'value', name: 'MACD', nameGap: 8, nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitLine: { show: false }, splitNumber: 3 },
-    ],
-    dataZoom: [{ type: 'inside', start: 0, end: 100 }],
-    series: [
-      {
-        name: 'RSI(14)',
-        type: 'line',
-        yAxisIndex: 0,
-        data: derived.rsi,
-        showSymbol: false,
-        lineStyle: { color: t.accentPrimary, width: 1.3 },
-        markLine: {
-          silent: true,
-          symbol: 'none',
-          label: { position: 'insideStartTop', fontSize: 9, color: t.textMuted, fontFamily: TERMINAL_MONO_STACK },
-          lineStyle: { color: t.borderStrong, type: 'dotted', width: 1 },
-          data: [{ yAxis: 30 }, { yAxis: 70 }],
+        id: 'vol',
+        label: showDollarVol ? 'Dollar Vol' : capMax !== null ? 'Vol (P98)' : 'Volume',
+        kind: 'histogram',
+        priceFormat: {
+          type: 'custom',
+          minMove: 1,
+          formatter: (v: number) => fmtCompact(v, showDollarVol ? '$' : ''),
         },
+        data: normalizeUniqueTimes(
+          bars.map((b, i) => {
+            const raw = rawVals[i];
+            const plotted = capMax !== null ? Math.min(raw, capMax) : raw;
+            return {
+              time: lwTimes[i],
+              value: plotted,
+              color:
+                b.close >= b.open
+                  ? theme === 'dark' ? 'rgba(18,184,134,0.65)' : 'rgba(11,122,75,0.60)'
+                  : theme === 'dark' ? 'rgba(240,68,82,0.65)' : 'rgba(201,42,62,0.60)',
+            };
+          }),
+        ),
+        valueFormatter: (v) => fmtCompact(v, showDollarVol ? '$' : ''),
       },
-      {
-        name: 'MACD Hist',
-        type: 'bar',
-        yAxisIndex: 1,
-        data: derived.macd.histogram.map((v) => ({
-          value: v,
-          itemStyle: {
-            color: (v ?? 0) >= 0
-              ? (theme === 'dark' ? 'rgba(18,184,134,0.52)' : 'rgba(11,122,75,0.48)')
-              : (theme === 'dark' ? 'rgba(240,68,82,0.52)' : 'rgba(201,42,62,0.48)'),
-          },
-        })),
-      },
-      { name: 'MACD', type: 'line', yAxisIndex: 1, data: derived.macd.macd, showSymbol: false, lineStyle: { color: t.series[3], width: 1.1 } },
-      { name: 'Signal', type: 'line', yAxisIndex: 1, data: derived.macd.signalLine, showSymbol: false, lineStyle: { color: t.neg, width: 1.0, type: 'dashed' } },
-    ],
-  }), [derived.dates, derived.rsi, derived.macd, t, xDefaults, yLeft, yRight, theme]);
+    ];
+  }, [bars, lwTimes, showDollarVol, clipVolOutliers, history.meta.interval, theme]);
+
+  const microSeries = useMemo<LightweightSeriesDef[]>(() => [
+    {
+      id: 'spread',
+      label: 'CS',
+      kind: 'line',
+      priceScaleId: 'left',
+      data: toLinePoints(lwTimes, derived.micro.corwinSchultzSpread),
+      color: t.accentPrimary,
+      lineWidth: 1,
+      valueFormatter: (v) => `${fmtNum(v, 1)}bp`,
+    },
+    {
+      id: 'volz',
+      label: 'Vol Z',
+      kind: 'histogram',
+      priceScaleId: 'left',
+      base: 0,
+      color: theme === 'dark' ? 'rgba(167,139,250,0.34)' : 'rgba(109,40,217,0.22)',
+      data: normalizeUniqueTimes(
+        derived.micro.volumeZScore
+          .map((v, i) => (typeof v === 'number' && Number.isFinite(v) ? { time: lwTimes[i], value: v, color: theme === 'dark' ? 'rgba(167,139,250,0.34)' : 'rgba(109,40,217,0.22)' } : { time: lwTimes[i] })),
+      ),
+      valueFormatter: (v) => fmtNum(v, 2),
+      lastValueVisible: false,
+    },
+    {
+      id: 'amihud',
+      label: 'Amihud',
+      kind: 'line',
+      priceScaleId: 'right',
+      data: toLinePoints(lwTimes, derived.micro.amihudIlliquidity),
+      color: t.series[3],
+      lineWidth: 1,
+      valueFormatter: (v) => fmtNum(v, 4),
+    },
+  ], [lwTimes, derived.micro, t, theme]);
+
+  const momentumSeries = useMemo<LightweightSeriesDef[]>(() => [
+    {
+      id: 'rsi',
+      label: 'RSI(14)',
+      kind: 'line',
+      priceScaleId: 'left',
+      data: toLinePoints(lwTimes, derived.rsi),
+      color: t.accentPrimary,
+      lineWidth: 1,
+      priceLines: [
+        { price: 70, title: '70', color: t.borderStrong, lineStyle: LineStyle.Dotted, lineWidth: 1, axisLabelVisible: false },
+        { price: 30, title: '30', color: t.borderStrong, lineStyle: LineStyle.Dotted, lineWidth: 1, axisLabelVisible: false },
+      ],
+      valueFormatter: (v) => fmtNum(v, 1),
+    },
+    {
+      id: 'macd-hist',
+      label: 'Hist',
+      kind: 'histogram',
+      priceScaleId: 'right',
+      base: 0,
+      data: normalizeUniqueTimes(
+        derived.macd.histogram.map((v, i) =>
+          typeof v === 'number' && Number.isFinite(v)
+            ? {
+                time: lwTimes[i],
+                value: v,
+                color:
+                  v >= 0
+                    ? theme === 'dark' ? 'rgba(18,184,134,0.55)' : 'rgba(11,122,75,0.48)'
+                    : theme === 'dark' ? 'rgba(240,68,82,0.55)' : 'rgba(201,42,62,0.48)',
+              }
+            : { time: lwTimes[i] },
+        ),
+      ),
+      lastValueVisible: false,
+      valueFormatter: (v) => fmtNum(v, 2),
+    },
+    {
+      id: 'macd',
+      label: 'MACD',
+      kind: 'line',
+      priceScaleId: 'right',
+      data: toLinePoints(lwTimes, derived.macd.macd),
+      color: t.series[3],
+      lineWidth: 1,
+      lastValueVisible: false,
+      valueFormatter: (v) => fmtNum(v, 2),
+    },
+    {
+      id: 'signal',
+      label: 'Sig',
+      kind: 'line',
+      priceScaleId: 'right',
+      data: toLinePoints(lwTimes, derived.macd.signalLine),
+      color: t.neg,
+      lineWidth: 1,
+      lineStyle: LineStyle.Dashed,
+      lastValueVisible: false,
+      valueFormatter: (v) => fmtNum(v, 2),
+    },
+  ], [lwTimes, derived.rsi, derived.macd, t, theme]);
 
   const equations: EquationItem[] = [
     {
@@ -817,82 +832,137 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
         >
           {showGarchRegimes && garchRegimeData.validTotal > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40 px-3 min-h-[24px] py-0.5 font-mono text-[10px]">
-              <div className="flex flex-wrap items-center gap-3 text-[var(--text-secondary)]">
-                <span className="uppercase tracking-[0.06em] text-[var(--text-muted)]">GARCH(1,1) Regimes</span>
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span className="inline-block h-2 w-2 rounded-[1px] border border-[var(--pos)]/50" style={{ backgroundColor: theme === 'dark' ? 'rgba(18, 184, 134, 0.28)' : 'rgba(11, 122, 75, 0.22)' }} />
-                  <span>LOW &lt;{fmtPct(garchRegimeData.thresholds[0], 1)}</span>
-                  <span className="text-[var(--text-muted)] tabular-nums">({garchRegimeData.counts[0]})</span>
+              <div className="flex flex-wrap items-center gap-2.5 text-[var(--text-secondary)]">
+                <span className="uppercase tracking-[0.06em] text-[var(--text-muted)]">
+                  GARCH({regimeCount} States · {history.meta.interval})
                 </span>
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span className="inline-block h-2 w-2 rounded-[1px] border border-[var(--series-4)]/50" style={{ backgroundColor: theme === 'dark' ? 'rgba(34, 184, 207, 0.22)' : 'rgba(14, 116, 144, 0.18)' }} />
-                  <span>NORM {fmtPct(garchRegimeData.thresholds[0], 1)}–{fmtPct(garchRegimeData.thresholds[1], 1)}</span>
-                  <span className="text-[var(--text-muted)] tabular-nums">({garchRegimeData.counts[1]})</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span className="inline-block h-2 w-2 rounded-[1px] border border-[var(--neg)]/50" style={{ backgroundColor: theme === 'dark' ? 'rgba(240, 68, 82, 0.30)' : 'rgba(201, 42, 62, 0.24)' }} />
-                  <span>STRESS &gt;{fmtPct(garchRegimeData.thresholds[1], 1)}</span>
-                  <span className="text-[var(--text-muted)] tabular-nums">({garchRegimeData.counts[2]})</span>
-                </span>
+                {Array.from({ length: regimeCount }, (_, k) => {
+                  const color = getRegimeColor(k, regimeCount, theme);
+                  const lowT = k > 0 ? garchRegimeData.thresholds[k - 1] : null;
+                  const highT = k < regimeCount - 1 ? garchRegimeData.thresholds[k] : null;
+                  const rangeLabel =
+                    lowT === null && highT !== null
+                      ? `<${fmtPct(highT, 1)}`
+                      : highT === null && lowT !== null
+                        ? `>${fmtPct(lowT, 1)}`
+                        : lowT !== null && highT !== null
+                          ? `${fmtPct(lowT, 1)}–${fmtPct(highT, 1)}`
+                          : '';
+                  return (
+                    <span key={k} className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <span
+                        className="inline-block h-2 w-2 rounded-[1px] shrink-0"
+                        style={{ backgroundColor: color }}
+                      />
+                      <span className="font-semibold" style={{ color }}>{formatRegimeLabel(k)}</span>
+                      {rangeLabel && <span className="text-[var(--text-muted)] tabular-nums">{rangeLabel}</span>}
+                      <span className="text-[var(--text-muted)] tabular-nums">({garchRegimeData.counts[k] ?? 0})</span>
+                    </span>
+                  );
+                })}
               </div>
               {garchRegimeData.latestState !== null && garchRegimeData.latestVol !== null && (
-                <div className="flex items-center gap-2 whitespace-nowrap tabular-nums">
+                <div className="flex items-center gap-1.5 whitespace-nowrap tabular-nums">
                   <span className="text-[var(--text-muted)] uppercase tracking-[0.05em]">Now</span>
                   <span
-                    className={`font-semibold ${
-                      garchRegimeData.latestState === 0
-                        ? 'text-[var(--pos)]'
-                        : garchRegimeData.latestState === 2
-                          ? 'text-[var(--neg)]'
-                          : 'text-[var(--series-4)]'
-                    }`}
+                    className="inline-block h-[6px] w-[6px] rounded-full shrink-0"
+                    style={{ backgroundColor: getRegimeColor(garchRegimeData.latestState, regimeCount, theme) }}
+                  />
+                  <span
+                    className="font-semibold"
+                    style={{ color: getRegimeColor(garchRegimeData.latestState, regimeCount, theme) }}
                   >
-                    {garchRegimeData.latestState === 0 ? 'LOW VOL' : garchRegimeData.latestState === 1 ? 'NORMAL' : 'STRESS'} {fmtPct(garchRegimeData.latestVol, 1)}
+                    {formatRegimeLabel(garchRegimeData.latestState)} · {fmtPct(garchRegimeData.latestVol, 1)}
                   </span>
                 </div>
               )}
             </div>
           )}
-          <div className={`grid gap-0 ${showVBP ? 'grid-cols-1 lg:grid-cols-[1fr_104px]' : 'grid-cols-1'}`}>
-            <SyncedChart id="tape-price-chart" className="echarts-container" option={mainOption} height={370} syncGroup="master-sync" testId="tape-main-chart" />
+          <div className={`grid gap-px bg-[var(--bg-seam)] ${showVBP ? 'grid-cols-1 lg:grid-cols-12' : 'grid-cols-1'}`}>
+            <div className={`bg-[var(--bg-panel)] min-w-0 ${showVBP ? 'lg:col-span-9' : ''}`}>
+              <LightweightChart
+                id="tape-price-chart"
+                series={mainSeries}
+                regimeBands={mainRegimeBands}
+                crosshairSubtext={tapeCrosshairSubtext}
+                height={460}
+                theme={theme}
+                syncGroup="master-sync"
+                dataKey={`${history.meta.symbol}|${history.meta.interval}|${history.meta.range}|${priceMode}|${chartStyle}`}
+                testId="tape-main-chart"
+                exportTitle="Price Action"
+              />
+            </div>
             {showVBP && (
-              <div className="hidden lg:block border-l border-[var(--border-subtle)]">
-                <SyncedChart option={vbpOption} height={370} testId="tape-vbp-chart" />
+              <div className="bg-[var(--bg-panel)] min-w-0 lg:col-span-3">
+                <SyncedChart option={vbpOption} height={460} testId="tape-vbp-chart" exportTitle="Volume by Price" />
               </div>
             )}
           </div>
           <EquationDrawer equations={equations} />
         </Panel>
 
-        <Panel
-          title={showDollarVol ? 'Dollar Turnover' : 'Share Volume'}
-          subtitle="Colored by close vs. open direction"
-          noPad
-          actions={
-            <ToggleChip active={showDollarVol} onClick={() => setShowDollarVol((v) => !v)}>
-              Dollar Turnover
-            </ToggleChip>
-          }
-        >
-          <SyncedChart option={volumeOption} height={116} syncGroup="master-sync" testId="tape-volume-chart" />
-        </Panel>
-
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-px bg-[var(--bg-seam)]">
+          <Panel
+            title={showDollarVol ? 'Dollar Turnover' : 'Share Volume'}
+            subtitle="Colored by close vs. open direction"
+            noPad
+            actions={
+              <div className="flex items-center gap-1">
+                {['1m', '5m', '15m', '1h'].includes(history.meta.interval) && (
+                  <ToggleChip active={clipVolOutliers} onClick={() => setClipVolOutliers((v) => !v)}>
+                    Clip P98
+                  </ToggleChip>
+                )}
+                <ToggleChip active={showDollarVol} onClick={() => setShowDollarVol((v) => !v)}>
+                  Dollar Turnover
+                </ToggleChip>
+              </div>
+            }
+          >
+            <LightweightChart
+              series={volumeSeries}
+              height={240}
+              theme={theme}
+              syncGroup="master-sync"
+              dataKey={`${history.meta.symbol}|${history.meta.interval}|${history.meta.range}|vol`}
+              testId="tape-volume-chart"
+              exportTitle="Share Volume"
+            />
+          </Panel>
           <Panel
             title="Liquidity & Microstructure"
             subtitle="Corwin-Schultz spread (bps), Amihud illiquidity & volume Z-score"
-            className="xl:col-span-6"
             noPad
           >
-            <SyncedChart option={microOption} height={195} syncGroup="master-sync" testId="tape-micro-chart" />
+            <LightweightChart
+              series={microSeries}
+              height={240}
+              theme={theme}
+              syncGroup="master-sync"
+              dataKey={`${history.meta.symbol}|${history.meta.interval}|${history.meta.range}|micro`}
+              leftAxisLabel="bps / Z"
+              rightAxisLabel="Amihud"
+              testId="tape-micro-chart"
+              exportTitle="Liquidity & Microstructure"
+            />
           </Panel>
           <Panel
             title="Momentum Oscillators"
             subtitle="RSI(14) & MACD(12, 26, 9) histogram"
-            className="xl:col-span-6"
             noPad
           >
-            <SyncedChart option={momentumOption} height={195} syncGroup="master-sync" testId="tape-momentum-chart" />
+            <LightweightChart
+              series={momentumSeries}
+              height={240}
+              theme={theme}
+              syncGroup="master-sync"
+              dataKey={`${history.meta.symbol}|${history.meta.interval}|${history.meta.range}|mom`}
+              leftAxisLabel="RSI"
+              rightAxisLabel="MACD"
+              testId="tape-momentum-chart"
+              exportTitle="Momentum Oscillators"
+            />
           </Panel>
         </div>
       </div>

@@ -317,7 +317,7 @@ export const CommandPalette: React.FC = () => {
       }
       case 'SET_REGIME': {
         state.setRegimeFilter(desc.regime);
-        const name = desc.regime === 'ALL' ? 'ALL' : desc.regime === 0 ? 'LOW VOL' : desc.regime === 1 ? 'NORMAL' : 'STRESS';
+        const name = desc.regime === 'ALL' ? 'ALL' : String(desc.regime);
         state.setToast({ message: `Regime filter set to ${name}.`, tone: 'info' });
         break;
       }

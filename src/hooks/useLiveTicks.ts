@@ -15,6 +15,9 @@ export function useLiveTicks(): void {
   const symbol = useQuantStore((s) => s.symbol);
   const workspace = useQuantStore((s) => s.workspace);
   const portfolioPositions = useQuantStore((s) => s.portfolioPositions);
+  const watchlistGroups = useQuantStore((s) => s.watchlistGroups);
+  const activeWatchlistGroupId = useQuantStore((s) => s.activeWatchlistGroupId);
+  const isWatchlistOpen = useQuantStore((s) => s.isWatchlistOpen);
 
   const setStatus = useQuantStore((s) => s.setLiveStreamStatus);
   const ingestTick = useQuantStore((s) => s.ingestLiveTick);
@@ -28,8 +31,18 @@ export function useLiveTicks(): void {
       ? Array.from(new Set(portfolioPositions.map((p) => p.symbol))).sort().slice(0, 12).join(',')
       : '';
 
+  const activeWatchlistGroup = watchlistGroups.find((g) => g.id === activeWatchlistGroupId) ?? watchlistGroups[0];
+  const watchlistSymbolsKey =
+    isWatchlistOpen && activeWatchlistGroup
+      ? activeWatchlistGroup.symbols.slice(0, 15).join(',')
+      : '';
+
   const targetSymbolsKey = Array.from(
-    new Set([symbol, ...(bookSymbolsKey ? bookSymbolsKey.split(',').filter(Boolean) : [])]),
+    new Set([
+      symbol,
+      ...(bookSymbolsKey ? bookSymbolsKey.split(',').filter(Boolean) : []),
+      ...(watchlistSymbolsKey ? watchlistSymbolsKey.split(',').filter(Boolean) : []),
+    ]),
   )
     .slice(0, 16)
     .join(',');

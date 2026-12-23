@@ -11,6 +11,7 @@ import {
   rollingMoments,
 } from '../../lib/quant/stats';
 import { decomposeTimeSeries } from '../../lib/quant/decomposition';
+import { formatRegimeLabel } from '../../lib/quant/regimes';
 import { SyncedChart } from '../charts/SyncedChart';
 import { KpiStrip, Panel, ToggleChip } from '../terminal/Panel';
 import { EquationDrawer } from '../terminal/EquationDrawer';
@@ -71,16 +72,14 @@ export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, pr
         : corrMode === 'squared'
           ? rets.map((r) => (Number.isFinite(r) ? r * r : NaN))
           : rets.map((r) => (Number.isFinite(r) ? Math.abs(r) : NaN));
-    const corr = computeCorrelogram(corrSeries, Math.max(5, Math.min(30, Math.floor(rets.length / 3) || 5)));
+    const corr = computeCorrelogram(corrSeries, Math.max(5, Math.min(15, Math.floor(rets.length / 3) || 5)));
     const roll = rollingMoments(rets, Math.min(rollWindow, Math.max(10, Math.floor(rets.length / 2) || 10)));
     const decomp = decomposeTimeSeries(closes, decompPeriod, decompMode);
 
     const basisLabel = seriesBasis === 'RESIDUAL' && !conditioned.usingFallbackBasis
       ? `RESIDUAL vs ${quantContext?.benchmarkSymbol ?? '^GSPC'}`
       : 'RAW';
-    const regimeLabel = regimeFilter === 'ALL'
-      ? 'ALL'
-      : regimeFilter === 0 ? 'LOW VOL' : regimeFilter === 1 ? 'NORMAL' : 'STRESS';
+    const regimeLabel = formatRegimeLabel(regimeFilter);
 
     return {
       dates,
@@ -194,38 +193,61 @@ export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, pr
     };
   }, [data.qq, t, xDefaults, yRight, theme]);
 
-  const makeStemOption = (values: number[], title: string, color: string): EChartsCoreOption => ({
-    animation: false,
-    tooltip: {
-      trigger: 'axis',
-      confine: true,
-      backgroundColor: 'transparent',
-      borderWidth: 0,
-      padding: 0,
-      extraCssText: 'box-shadow:none;',
-      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? val.toFixed(4) : '—')),
-    },
-    grid: { left: 12, right: 44, top: 16, bottom: 22 },
-    xAxis: { type: 'category', data: data.corr.lags.map(String), ...xDefaults },
-    yAxis: { type: 'value', min: -1, max: 1, ...yRight, splitNumber: 4 },
-    series: [
-      {
-        name: title,
-        type: 'bar',
-        barWidth: 4,
-        data: values.map((v) => ({
-          value: Number(v.toFixed(4)),
-          itemStyle: { color: Math.abs(v) > data.corr.band ? t.neg : color },
-        })),
-        markLine: {
-          silent: true,
-          symbol: 'none',
-          lineStyle: { color: t.accentPrimary, type: 'dashed', width: 1 },
-          data: [{ yAxis: data.corr.band }, { yAxis: -data.corr.band }, { yAxis: 0, lineStyle: { color: t.borderStrong, type: 'solid' } }],
-        },
+  const makeStemOption = (values: number[], title: string, color: string): EChartsCoreOption => {
+    const maxAbs = Math.max(
+      data.corr.band * 1.6,
+      ...values.map((v) => (Number.isFinite(v) ? Math.abs(v) : 0)),
+      0.12,
+    );
+    const bound = Math.min(1, Math.ceil((maxAbs * 1.25) * 20) / 20);
+    return {
+      animation: false,
+      tooltip: {
+        trigger: 'axis',
+        confine: true,
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        padding: 0,
+        extraCssText: 'box-shadow:none;',
+        formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? val.toFixed(4) : '—')),
       },
-    ],
-  });
+      grid: { left: 12, right: 52, top: 20, bottom: 24 },
+      xAxis: { type: 'category', data: data.corr.lags.map(String), ...xDefaults },
+      yAxis: {
+        type: 'value',
+        min: -bound,
+        max: bound,
+        ...yRight,
+        splitNumber: 4,
+        axisLabel: { ...yRight.axisLabel, formatter: (v: number) => v.toFixed(2) },
+      },
+      series: [
+        {
+          name: title,
+          type: 'bar',
+          barMaxWidth: 10,
+          barWidth: '35%',
+          data: values.map((v) => ({
+            value: Number(v.toFixed(4)),
+            itemStyle: { color: Math.abs(v) > data.corr.band ? t.neg : color },
+          })),
+          markLine: {
+            silent: true,
+            symbol: 'none',
+            label: {
+              position: 'insideEndTop',
+              fontSize: 9,
+              fontFamily: TERMINAL_MONO_STACK,
+              color: t.accentPrimary,
+              formatter: (p: { value?: number }) => (typeof p.value === 'number' && p.value !== 0 ? `${p.value > 0 ? '+' : ''}${p.value.toFixed(2)}` : ''),
+            },
+            lineStyle: { color: t.accentPrimary, type: 'dashed', width: 1 },
+            data: [{ yAxis: data.corr.band }, { yAxis: -data.corr.band }, { yAxis: 0, lineStyle: { color: t.borderStrong, type: 'solid' }, label: { show: false } }],
+          },
+        },
+      ],
+    };
+  };
 
   const acfOption = useMemo(() => makeStemOption(data.corr.acf, 'ACF', p.cyan), [data.corr, p.cyan, t, xDefaults, yRight, theme]);
   const pacfOption = useMemo(() => makeStemOption(data.corr.pacf, 'PACF', p.indigo), [data.corr, p.indigo, t, xDefaults, yRight, theme]);
@@ -242,11 +264,11 @@ export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, pr
       extraCssText: 'box-shadow:none;',
       formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? val.toFixed(3) : '—')),
     },
-    grid: { left: 46, right: 48, top: 28, bottom: 22 },
+    grid: { left: 46, right: 48, top: 44, bottom: 24 },
     xAxis: { type: 'category', data: data.retDates, ...xDefaults },
     yAxis: [
-      { type: 'value', name: 'Skew', nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft, splitNumber: 3 },
-      { type: 'value', name: 'Ex. Kurt', nameTextStyle: { color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitLine: { show: false }, splitNumber: 3 },
+      { type: 'value', name: 'Skew', nameGap: 8, nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft, splitNumber: 3 },
+      { type: 'value', name: 'Ex. Kurt', nameGap: 8, nameTextStyle: { color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitLine: { show: false }, splitNumber: 3 },
     ],
     dataZoom: [{ type: 'inside', start: 0, end: 100 }],
     series: [
@@ -268,28 +290,47 @@ export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, pr
     },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
     grid: [
-      { left: 12, right: 56, top: 14, height: '24%' },
-      { left: 12, right: 56, top: '40%', height: '20%' },
-      { left: 12, right: 56, top: '69%', height: '20%' },
+      { left: 12, right: 56, top: '5%', height: '19%' },
+      { left: 12, right: 56, top: '29%', height: '16%' },
+      { left: 12, right: 56, top: '50%', height: '16%' },
+      { left: 12, right: 56, top: '71%', height: '16%' },
     ],
     xAxis: [
       { type: 'category', data: data.dates, gridIndex: 0, axisLabel: { show: false }, axisLine: { show: false }, axisTick: { show: false } },
       { type: 'category', data: data.dates, gridIndex: 1, axisLabel: { show: false }, axisLine: { show: false }, axisTick: { show: false } },
-      { type: 'category', data: data.dates, gridIndex: 2, ...xDefaults },
+      { type: 'category', data: data.dates, gridIndex: 2, axisLabel: { show: false }, axisLine: { show: false }, axisTick: { show: false } },
+      { type: 'category', data: data.dates, gridIndex: 3, ...xDefaults },
     ],
     yAxis: [
-      { type: 'value', scale: true, gridIndex: 0, name: 'Trend', nameTextStyle: { color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitNumber: 2 },
-      { type: 'value', scale: true, gridIndex: 1, name: 'Seasonal', nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitNumber: 2 },
-      { type: 'value', scale: true, gridIndex: 2, name: 'Resid', nameTextStyle: { color: t.neg, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitNumber: 2 },
+      { type: 'value', scale: true, gridIndex: 0, name: 'Trend', nameGap: 6, nameTextStyle: { color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitNumber: 2 },
+      { type: 'value', scale: true, gridIndex: 1, name: 'Cyclical', nameGap: 6, nameTextStyle: { color: t.series[4], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitNumber: 2 },
+      { type: 'value', scale: true, gridIndex: 2, name: 'Seasonal', nameGap: 6, nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitNumber: 2 },
+      { type: 'value', scale: true, gridIndex: 3, name: 'Resid', nameGap: 6, nameTextStyle: { color: t.neg, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitNumber: 2 },
     ],
-    dataZoom: [{ type: 'inside', xAxisIndex: [0, 1, 2], start: 0, end: 100 }],
+    dataZoom: [{ type: 'inside', xAxisIndex: [0, 1, 2, 3], start: 0, end: 100 }],
     series: [
       { name: 'Observed', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: data.decomp.observed, showSymbol: false, lineStyle: { color: t.textMuted, width: 1, opacity: 0.65 } },
       { name: 'Trend', type: 'line', xAxisIndex: 0, yAxisIndex: 0, data: data.decomp.trend, showSymbol: false, lineStyle: { color: t.accentPrimary, width: 1.5 } },
-      { name: 'Seasonal', type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: data.decomp.seasonal, showSymbol: false, lineStyle: { color: t.series[3], width: 1.2 } },
-      { name: 'Residual', type: 'bar', xAxisIndex: 2, yAxisIndex: 2, data: data.decomp.residual, itemStyle: { color: theme === 'dark' ? 'rgba(240,68,82,0.55)' : 'rgba(201,42,62,0.55)' } },
+      {
+        name: 'Cyclical',
+        type: 'line',
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        data: data.decomp.cyclical,
+        showSymbol: false,
+        lineStyle: { color: t.series[4], width: 1.35 },
+        markLine: {
+          silent: true,
+          symbol: 'none',
+          label: { show: false },
+          lineStyle: { color: t.borderStrong, type: 'dashed', width: 1 },
+          data: [{ yAxis: decompMode === 'additive' ? 0 : 1 }],
+        },
+      },
+      { name: 'Seasonal', type: 'line', xAxisIndex: 2, yAxisIndex: 2, data: data.decomp.seasonal, showSymbol: false, lineStyle: { color: t.series[3], width: 1.2 } },
+      { name: 'Residual', type: 'bar', xAxisIndex: 3, yAxisIndex: 3, data: data.decomp.residual, itemStyle: { color: theme === 'dark' ? 'rgba(240,68,82,0.55)' : 'rgba(201,42,62,0.55)' } },
     ],
-  }), [data.dates, data.decomp, t, xDefaults, yRight, theme]);
+  }), [data.dates, data.decomp, decompMode, t, xDefaults, yRight, theme]);
 
   const equations: EquationItem[] = [
     {
@@ -315,9 +356,10 @@ export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, pr
       note: `Ljung-Box Q(10) = ${fmtNum(data.corr.ljungBoxQ, 1)} (p=${fmtNum(data.corr.ljungBoxPValue, 3)})`,
     },
     {
-      label: 'Decomposition Strength',
-      latex: 'F_T = \\max\\!\\left(0,\\, 1 - \\frac{\\mathrm{Var}(R_t)}{\\mathrm{Var}(T_t + R_t)}\\right)',
-      value: `Trend ${fmtPct(data.decomp.trendStrength, 1)} · Seas ${fmtPct(data.decomp.seasonalStrength, 1)}`,
+      label: 'Decomposition Strength (T · C · S)',
+      latex: 'y_t = T_t + C_t + S_t + R_t,\\quad F_X = \\max\\!\\left(0,\\, 1 - \\frac{\\mathrm{Var}(R_t)}{\\mathrm{Var}(X_t + R_t)}\\right)',
+      value: `Trend ${fmtPct(data.decomp.trendStrength, 1)} · Cycl ${fmtPct(data.decomp.cyclicalStrength, 1)} · Seas ${fmtPct(data.decomp.seasonalStrength, 1)}`,
+      note: 'HP filter splits Trend-Cycle into long-run Trend and medium-term Cyclical swings (cutoff ≈ 4P).',
     },
     {
       label: 'Sharpe / Sortino Ratio',
@@ -357,11 +399,11 @@ export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, pr
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
           <Panel
             title="Log Return Distribution"
-            subtitle={`${data.basisLabel} · ${data.regimeLabel} (N=${data.nObs}) vs. Normal & Student-t PDF`}
+            subtitle={`${data.basisLabel} · Regime ${data.regimeLabel} (N=${data.nObs}) vs. Normal & Student-t PDF`}
             className="xl:col-span-7"
             noPad
           >
-            <SyncedChart option={histOption} height={250} testId="stat-hist-chart" />
+            <SyncedChart option={histOption} height={300} testId="stat-hist-chart" />
           </Panel>
           <Panel
             title="Normal Q-Q Plot"
@@ -369,13 +411,13 @@ export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, pr
             className="xl:col-span-5"
             noPad
           >
-            <SyncedChart option={qqOption} height={250} testId="stat-qq-chart" />
+            <SyncedChart option={qqOption} height={300} testId="stat-qq-chart" />
           </Panel>
         </div>
 
         <Panel
           title="ACF & PACF Correlograms"
-          subtitle={`Lags 1–30 · ±1.96/√N = ±${fmtNum(data.corr.band, 3)} · Ljung-Box Q(10) = ${fmtNum(data.corr.ljungBoxQ, 1)}`}
+          subtitle={`Lags 1–15 · ±1.96/√N = ±${fmtNum(data.corr.band, 3)} · Ljung-Box Q(10) = ${fmtNum(data.corr.ljungBoxQ, 1)}`}
           noPad
           actions={
             <>
@@ -385,12 +427,12 @@ export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, pr
             </>
           }
         >
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-px bg-[var(--bg-seam)]">
-            <div className="bg-[var(--bg-panel)]">
-              <SyncedChart option={acfOption} height={200} testId="stat-acf-chart" />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-px bg-[var(--bg-seam)]">
+            <div className="bg-[var(--bg-panel)] min-w-0">
+              <SyncedChart option={acfOption} height={220} testId="stat-acf-chart" />
             </div>
-            <div className="bg-[var(--bg-panel)]">
-              <SyncedChart option={pacfOption} height={200} testId="stat-pacf-chart" />
+            <div className="bg-[var(--bg-panel)] min-w-0">
+              <SyncedChart option={pacfOption} height={220} testId="stat-pacf-chart" />
             </div>
           </div>
         </Panel>
@@ -399,7 +441,7 @@ export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, pr
           <Panel
             title="Rolling Skewness & Excess Kurtosis"
             subtitle={`Window: ${rollWindow} bars`}
-            className="xl:col-span-6"
+            className="xl:col-span-5"
             noPad
             actions={
               <div className="flex items-center gap-1">
@@ -409,12 +451,12 @@ export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, pr
               </div>
             }
           >
-            <SyncedChart option={rollOption} height={230} syncGroup="master-sync" testId="stat-rolling-chart" />
+            <SyncedChart option={rollOption} height={340} syncGroup="master-sync" testId="stat-rolling-chart" />
           </Panel>
           <Panel
             title="Time Series Decomposition"
             subtitle={`Period ${decompPeriod} · ${decompMode === 'additive' ? 'Log-price additive' : 'Raw multiplicative'}`}
-            className="xl:col-span-6"
+            className="xl:col-span-7"
             noPad
             actions={
               <>
@@ -433,7 +475,7 @@ export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, pr
               </>
             }
           >
-            <SyncedChart option={decompOption} height={230} syncGroup="master-sync" testId="stat-decomp-chart" />
+            <SyncedChart option={decompOption} height={340} syncGroup="master-sync" testId="stat-decomp-chart" />
           </Panel>
         </div>
 

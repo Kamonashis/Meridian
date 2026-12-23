@@ -11,35 +11,55 @@ import type { OHLCVBar } from '../types';
 import { makeBarsFromCloses } from './test-utils';
 
 describe('decomposition.ts — Series Reconstruction & Microstructure', () => {
-  it('reconstructs input series identically as Trend + Seasonal + Residual on valid indices', () => {
-    const n = 120;
-    const series = Array.from({ length: n }, (_, t) => 100 + 0.25 * t + 5 * Math.sin((2 * Math.PI * t) / 10));
+  it('reconstructs input series identically as Trend + Cyclical + Seasonal + Residual on valid indices', () => {
+    const n = 240;
+    const series = Array.from(
+      { length: n },
+      (_, t) =>
+        100 +
+        0.2 * t +
+        14 * Math.sin((2 * Math.PI * t) / 60) + // medium-term cyclical wave
+        5 * Math.sin((2 * Math.PI * t) / 10),   // short-term seasonal wave
+    );
     const dec = decomposeTimeSeries(series, 10, 'additive');
 
     let checked = 0;
+    let maxAbsCyclical = 0;
     for (let i = 0; i < n; i++) {
       const tr = dec.trend[i];
+      const cy = dec.cyclical[i];
       const se = dec.seasonal[i];
       const re = dec.residual[i];
-      if (tr !== null && se !== null && re !== null) {
+      if (tr !== null && cy !== null && se !== null && re !== null) {
         // decomposeTimeSeries additive mode decomposes log(price)
-        expect(tr + se + re).toBeCloseTo(Math.log(series[i]), 8);
-        expect(Math.exp(tr + se + re)).toBeCloseTo(series[i], 8);
+        expect(tr + cy + se + re).toBeCloseTo(Math.log(series[i]), 8);
+        expect(Math.exp(tr + cy + se + re)).toBeCloseTo(series[i], 8);
+        maxAbsCyclical = Math.max(maxAbsCyclical, Math.abs(cy));
         checked += 1;
       }
     }
-    expect(checked).toBeGreaterThan(60);
+    expect(checked).toBeGreaterThan(180);
+    expect(maxAbsCyclical).toBeGreaterThan(0.02);
+    expect(dec.cyclicalStrength).toBeGreaterThan(0);
+    expect(dec.cyclicalStrength).toBeLessThanOrEqual(1);
+    expect(dec.trendStrength).toBeGreaterThanOrEqual(0);
+    expect(dec.trendStrength).toBeLessThanOrEqual(1);
+    expect(dec.seasonalStrength).toBeGreaterThanOrEqual(0);
+    expect(dec.seasonalStrength).toBeLessThanOrEqual(1);
 
-    // Multiplicative mode decomposes raw price: Trend * Seasonal * Residual === P_t
+    // Multiplicative mode decomposes raw price: Trend * Cyclical * Seasonal * Residual === P_t
     const decMult = decomposeTimeSeries(series, 10, 'multiplicative');
     for (let i = 0; i < n; i++) {
       const tr = decMult.trend[i];
+      const cy = decMult.cyclical[i];
       const se = decMult.seasonal[i];
       const re = decMult.residual[i];
-      if (tr !== null && se !== null && re !== null) {
-        expect(tr * se * re).toBeCloseTo(series[i], 8);
+      if (tr !== null && cy !== null && se !== null && re !== null) {
+        expect(tr * cy * se * re).toBeCloseTo(series[i], 8);
       }
     }
+    expect(decMult.cyclicalStrength).toBeGreaterThan(0);
+    expect(decMult.cyclicalStrength).toBeLessThanOrEqual(1);
   });
 
   it('computes exact Amihud illiquidity |r_t| / (P_t * V_t) and handles zero-volume bars safely', () => {

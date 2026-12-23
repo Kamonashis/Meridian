@@ -157,7 +157,8 @@ const HrpDendrogramSvg: React.FC<{
   return (
     <svg
       viewBox={`0 0 ${width} ${height}`}
-      className="w-full h-[240px] block"
+      preserveAspectRatio="xMidYMid meet"
+      className="w-full h-[300px] block"
       role="img"
       aria-label="HRP hierarchical clustering dendrogram"
     >
@@ -970,17 +971,19 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
           </KpiStrip>
 
           {/* Row 1: Efficient Frontier & HRP Dendrogram */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-px bg-[var(--bg-seam)]">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
             <TerminalPanel
               title="25-Point Efficient Frontier & Optimizers"
               subtitle={`Cap ${Math.round(analysis.maxWeightCap * 100)}% · RF ${fmtPct(analysis.riskFreeRate, 1)}`}
+              className="xl:col-span-7"
             >
-              <SyncedChart option={frontierOption} height={240} syncGroup={false} theme={theme} />
+              <SyncedChart option={frontierOption} height={300} syncGroup={false} theme={theme} />
             </TerminalPanel>
 
             <TerminalPanel
               title={`HRP Merge Dendrogram (${allocConfig.linkage})`}
               subtitle="d = sqrt(0.5 * (1 - rho))"
+              className="xl:col-span-5"
             >
               <HrpDendrogramSvg
                 nodes={analysis.hrp.nodes}
@@ -993,19 +996,21 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
           </div>
 
           {/* Row 2: Quasi-Diagonalized Correlation & Weight vs Risk Contribution */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-px bg-[var(--bg-seam)]">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
             <TerminalPanel
               title="Quasi-Diagonalized Correlation Matrix"
               subtitle="Ordered by HRP tree traversal"
+              className="xl:col-span-5"
             >
-              <SyncedChart option={heatmapOption} height={250} syncGroup={false} theme={theme} />
+              <SyncedChart option={heatmapOption} height={320} syncGroup={false} theme={theme} />
             </TerminalPanel>
 
             <TerminalPanel
               title={`Weight vs Risk Contribution (${activePort.label})`}
               subtitle={`Max RC dev ${(activePort.maxRcDeviation * 100).toFixed(2)}% vol`}
+              className="xl:col-span-7"
             >
-              <SyncedChart option={rcBarOption} height={250} syncGroup={false} theme={theme} />
+              <SyncedChart option={rcBarOption} height={320} syncGroup={false} theme={theme} />
             </TerminalPanel>
           </div>
 
@@ -1025,9 +1030,9 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
             }
           >
             {analysis.walkForward ? (
-              <SyncedChart option={wfOption} height={220} syncGroup={MASTER_SYNC_GROUP} theme={theme} />
+              <SyncedChart option={wfOption} height={280} syncGroup={MASTER_SYNC_GROUP} theme={theme} />
             ) : (
-              <div className="h-[140px] flex items-center justify-center font-mono text-[11px] text-[var(--text-muted)]">
+              <div className="h-[180px] flex items-center justify-center font-mono text-[11px] text-[var(--text-muted)]">
                 Need at least {allocConfig.wfWindowDays + 20} aligned daily observations. Switch Range to 2Y or 5Y.
               </div>
             )}

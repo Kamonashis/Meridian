@@ -488,15 +488,16 @@ export const ShockLab: React.FC<ShockLabProps> = ({ positions, stressData, theme
         ]}
       />
 
-      {/* Side-by-Side Correlation Heatmaps + 2D Stress Surface */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-px bg-[var(--bg-seam)]">
-        <Panel title="Baseline Correlation Matrix" subtitle={`${stressData?.lookbackDates.length ?? 0}d aligned sample`}>
-          <SyncedChart option={baseCorrOption} height={240} testId="stress-base-corr" />
+      {/* Side-by-Side Correlation Heatmaps + 2D Stress Surface (3 / 3 / 6 widescreen split) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+        <Panel className="xl:col-span-3" title="Baseline Correlation Matrix" subtitle={`${stressData?.lookbackDates.length ?? 0}d aligned sample`}>
+          <SyncedChart option={baseCorrOption} height={270} testId="stress-base-corr" />
         </Panel>
-        <Panel title="Stressed Correlation Matrix" subtitle={useStressSwap ? `Stress regime + λ=${lambda.toFixed(2)}` : `Shrinkage λ=${lambda.toFixed(2)}`}>
-          <SyncedChart option={stressedCorrOption} height={240} testId="stress-stressed-corr" />
+        <Panel className="xl:col-span-3" title="Stressed Correlation Matrix" subtitle={useStressSwap ? `Stress regime + λ=${lambda.toFixed(2)}` : `Shrinkage λ=${lambda.toFixed(2)}`}>
+          <SyncedChart option={stressedCorrOption} height={270} testId="stress-stressed-corr" />
         </Panel>
         <Panel
+          className="xl:col-span-6"
           title="2D Stress Surface Heatmap"
           subtitle={surfaceMode === 'spot_iv' ? 'Full Reval P&L ($)' : 'Shock P&L − Stressed ES99 ($)'}
           actions={
@@ -509,17 +510,17 @@ export const ShockLab: React.FC<ShockLabProps> = ({ positions, stressData, theme
             />
           }
         >
-          <SyncedChart option={surfaceOption} height={240} testId="stress-surface-heatmap" />
+          <SyncedChart option={surfaceOption} height={270} testId="stress-surface-heatmap" />
         </Panel>
       </div>
 
       {/* Euler Component ES Chart & Sortable Table */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
-        <Panel className="xl:col-span-5" title="Euler Component ES99 Attribution" subtitle="Baseline vs. stressed marginal tail contribution ($)">
-          <SyncedChart option={eulerBarOption} height={256} testId="stress-euler-bar" />
+        <Panel className="xl:col-span-6" title="Euler Component ES99 Attribution" subtitle="Baseline vs. stressed marginal tail contribution ($)">
+          <SyncedChart option={eulerBarOption} height={240} testId="stress-euler-bar" />
         </Panel>
         <Panel
-          className="xl:col-span-7"
+          className="xl:col-span-6"
           title="Position Revaluation & Risk Contribution"
           subtitle="Click column headers to sort by tail risk contribution"
         >

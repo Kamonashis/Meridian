@@ -741,7 +741,7 @@ export const StratWorkspace: React.FC<StratWorkspaceProps> = ({
           title="Payoff & Dual-Density Overlay"
           subtitle="Expiry & T+N theo P&L vs. Breeden-Litzenberger RND & EVT-GPD horizon density"
         >
-          <SyncedChart option={payoffOption} height={275} testId="strat-payoff-chart" />
+          <SyncedChart option={payoffOption} height={380} testId="strat-payoff-chart" />
           <EquationDrawer equations={equations} />
         </Panel>
 
@@ -759,7 +759,7 @@ export const StratWorkspace: React.FC<StratWorkspaceProps> = ({
             />
           }
         >
-          <SyncedChart option={heatmapOption} height={275} testId="strat-heatmap-chart" />
+          <SyncedChart option={heatmapOption} height={380} testId="strat-heatmap-chart" />
         </Panel>
       </div>
     </div>

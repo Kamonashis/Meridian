@@ -2,19 +2,21 @@ import React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
 import type { RegimeFilter } from '../../lib/quant/types';
+import {
+  REGIME_COUNT_OPTIONS,
+  formatRegimeLabel,
+  getRegimeColor,
+} from '../../lib/quant/regimes';
 import { fmtNum, fmtPct } from '../../lib/format';
 import { StatusPill } from '../ui/StatusPill';
-
-const REGIME_META: Record<0 | 1 | 2, { short: string; textClass: string; dotColor: string }> = {
-  0: { short: 'LOW VOL', textClass: 'text-[var(--pos)]', dotColor: 'var(--pos)' },
-  1: { short: 'NORMAL', textClass: 'text-[var(--series-4)]', dotColor: 'var(--series-4)' },
-  2: { short: 'STRESS', textClass: 'text-[var(--neg)]', dotColor: 'var(--neg)' },
-};
 
 export const ConditioningRibbon: React.FC = () => {
   const {
     ctx,
+    theme,
     provenance,
+    regimeCount,
+    setRegimeCount,
     regimeFilter,
     setRegimeFilter,
     seriesBasis,
@@ -25,7 +27,10 @@ export const ConditioningRibbon: React.FC = () => {
   } = useQuantStore(
     useShallow((s) => ({
       ctx: s.quantContext,
+      theme: s.theme,
       provenance: s.history?.provenance ?? 'LIVE',
+      regimeCount: s.regimeCount,
+      setRegimeCount: s.setRegimeCount,
       regimeFilter: s.regimeFilter,
       setRegimeFilter: s.setRegimeFilter,
       seriesBasis: s.seriesBasis,
@@ -36,18 +41,22 @@ export const ConditioningRibbon: React.FC = () => {
     })),
   );
 
-  const counts = ctx?.regimeCounts ?? [0, 0, 0];
+  const counts = ctx?.regimeCounts ?? new Array(regimeCount).fill(0);
   const total = ctx?.regimeValidTotal ?? 0;
   const opt = ctx?.optionsTelemetry ?? null;
   const latestRegime = ctx?.latestRegime ?? null;
 
   const regimeButtons: { id: RegimeFilter; label: string; count: number | null; dotColor?: string }[] = [
     { id: 'ALL', label: 'ALL', count: total > 0 ? total : null },
-    { id: 0, label: 'LOW VOL', count: total > 0 ? counts[0] : null, dotColor: REGIME_META[0].dotColor },
-    { id: 1, label: 'NORMAL', count: total > 0 ? counts[1] : null, dotColor: REGIME_META[1].dotColor },
-    { id: 2, label: 'STRESS', count: total > 0 ? counts[2] : null, dotColor: REGIME_META[2].dotColor },
+    ...Array.from({ length: regimeCount }, (_, k) => ({
+      id: k as RegimeFilter,
+      label: formatRegimeLabel(k),
+      count: total > 0 ? (counts[k] ?? 0) : null,
+      dotColor: getRegimeColor(k, regimeCount, theme),
+    })),
   ];
 
+  const latestColor = latestRegime !== null ? getRegimeColor(latestRegime, regimeCount, theme) : undefined;
   const provVariant = provenance === 'LIVE' ? 'live' : provenance === 'CACHED' ? 'cached' : 'proxy';
 
   return (
@@ -56,11 +65,24 @@ export const ConditioningRibbon: React.FC = () => {
       role="region"
       aria-label="Global regime and factor conditioning ribbon"
     >
-      {/* Left: Regime Filter + Basis Switch + Tape GEX */}
+      {/* Left: Regime Count + Numeric Filter + Basis Switch + Tape GEX */}
       <div className="flex flex-wrap md:flex-nowrap items-center gap-2 min-w-0">
-        <span className="text-[10px] font-medium uppercase tracking-[0.07em] text-[var(--text-muted)] shrink-0 hidden sm:inline">
-          Regime
-        </span>
+        <label className="inline-flex items-center gap-1 shrink-0 text-[10px] font-medium uppercase tracking-[0.07em] text-[var(--text-muted)]">
+          <span className="hidden sm:inline">Regimes</span>
+          <select
+            aria-label="Number of Markov hidden regimes"
+            value={regimeCount}
+            onChange={(e) => setRegimeCount(Number(e.target.value))}
+            className="h-5 px-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] font-mono text-[10px] font-semibold text-[var(--text-primary)] tabular-nums cursor-pointer focus:outline-none focus:border-[var(--accent-primary)]"
+          >
+            {REGIME_COUNT_OPTIONS.map((k) => (
+              <option key={k} value={k}>
+                {k}
+              </option>
+            ))}
+          </select>
+        </label>
+
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar" role="group" aria-label="Volatility regime filter">
           {regimeButtons.map((btn) => {
             const active = regimeFilter === btn.id;
@@ -72,18 +94,19 @@ export const ConditioningRibbon: React.FC = () => {
                 onClick={() => setRegimeFilter(btn.id)}
                 className={`h-5 inline-flex items-center gap-1 px-1.5 rounded-[2px] border font-mono text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors duration-150 cursor-pointer ${
                   active
-                    ? 'bg-[var(--bg-active)] border-[var(--border-strong)] text-[var(--text-primary)]'
+                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                     : 'bg-transparent border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]'
                 }`}
+                style={active && btn.dotColor ? { borderColor: btn.dotColor } : undefined}
               >
                 {btn.dotColor && (
                   <span
-                    className="inline-block h-[5px] w-[5px] rounded-full shrink-0"
+                    className="inline-block h-[6px] w-[6px] rounded-full shrink-0"
                     style={{ backgroundColor: btn.dotColor }}
                     aria-hidden="true"
                   />
                 )}
-                <span>{btn.label}</span>
+                <span style={btn.dotColor && active ? { color: btn.dotColor } : undefined}>{btn.label}</span>
                 {btn.count !== null && (
                   <span className="tabular-nums text-[var(--text-muted)]">{btn.count}</span>
                 )}
@@ -148,10 +171,16 @@ export const ConditioningRibbon: React.FC = () => {
 
       {/* Right: Compact Live Telemetry Strip */}
       <div className="flex items-center gap-2.5 font-mono text-[11px] tabular-nums shrink-0 min-w-0 ml-auto">
-        <span className="whitespace-nowrap">
-          <span className="text-[10px] text-[var(--text-muted)] mr-1">STATE</span>
-          <span className={`font-medium ${latestRegime !== null ? REGIME_META[latestRegime].textClass : 'text-[var(--text-muted)]'}`}>
-            {latestRegime !== null ? REGIME_META[latestRegime].short : '—'}
+        <span className="whitespace-nowrap inline-flex items-center gap-1">
+          <span className="text-[10px] text-[var(--text-muted)]">STATE</span>
+          {latestColor && (
+            <span className="inline-block h-[6px] w-[6px] rounded-full shrink-0" style={{ backgroundColor: latestColor }} aria-hidden="true" />
+          )}
+          <span
+            className={`font-semibold ${latestColor ? '' : 'text-[var(--text-muted)]'}`}
+            style={latestColor ? { color: latestColor } : undefined}
+          >
+            {formatRegimeLabel(latestRegime)}
           </span>
         </span>
         <span className="h-3 w-px bg-[var(--border-subtle)] hidden sm:inline-block" aria-hidden="true" />

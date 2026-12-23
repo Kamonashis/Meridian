@@ -138,7 +138,8 @@ function buildCoreTelemetry(state: QuantStoreState): Record<string, unknown> {
           garchPersistence: ctx.garchParams.persistence,
           harRvForecast: ctx.harRvForecast,
           latestRegime: ctx.latestRegime,
-          regimeCounts: { low: ctx.regimeCounts[0], normal: ctx.regimeCounts[1], stress: ctx.regimeCounts[2] },
+          regimeCount: ctx.regimeCount,
+          regimeCounts: Object.fromEntries(ctx.regimeCounts.map((c, idx) => [String(idx), c])),
           ...evtSummary,
         }
       : undefined,

@@ -99,15 +99,17 @@ describe('volatility.ts — Range Estimators, GARCH(1,1), HAR-RV, Drawdowns & Re
     const gbm = makeGbmBars(500, 0.25, 4242);
     const rv = yangZhangVol(gbm, 21);
     const reg = classifyVolatilityRegimes(rv);
+    expect(reg.numStates).toBe(4);
     for (const s of reg.regimes) {
-      if (s !== null) expect([0, 1, 2]).toContain(s);
+      if (s !== null) expect([0, 1, 2, 3]).toContain(s);
     }
 
     const markov = computeMarkovTransitions(reg.regimes);
-    for (let r = 0; r < 3; r++) {
-      const rowTotal = markov.counts[r][0] + markov.counts[r][1] + markov.counts[r][2];
+    expect(markov.numStates).toBe(4);
+    for (let r = 0; r < 4; r++) {
+      const rowTotal = markov.counts[r].reduce((a, b) => a + b, 0);
       if (rowTotal > 0) {
-        const pSum = markov.probs[r][0] + markov.probs[r][1] + markov.probs[r][2];
+        const pSum = markov.probs[r].reduce((a, b) => a + b, 0);
         expect(pSum).toBeCloseTo(1.0, 9);
       }
     }

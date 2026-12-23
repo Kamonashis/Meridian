@@ -7,7 +7,6 @@ import {
   Save,
   Trash2,
 } from 'lucide-react';
-import type { EChartsCoreOption } from 'echarts';
 import { useShallow } from 'zustand/react/shallow';
 import type {
   EquationItem,
@@ -38,17 +37,11 @@ import { KpiCell, KpiStrip } from '../ui/KpiStrip';
 import { DataTable, type DataTableColumn } from '../ui/DataTable';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { StatusPill } from '../ui/StatusPill';
-import { SyncedChart } from '../charts/SyncedChart';
+import { LineStyle, type Time } from 'lightweight-charts';
+import { LightweightChart, type LightweightSeriesDef } from '../charts/LightweightChart';
+import { normalizeUniqueTimes, parseBarTime, toLinePoints, type VerticalMarkerLine } from '../charts/lightweightAdapter';
 import { EquationDrawer } from '../terminal/EquationDrawer';
-import {
-  TERMINAL_MONO_STACK,
-  TERMINAL_TOKENS,
-  buildTerminalTooltip,
-  getMinimalDataZoom,
-  getRightYAxisDefaults,
-  getTerminalChartBase,
-  getTerminalXAxisDefaults,
-} from '../../lib/charts/terminal-theme';
+import { TERMINAL_TOKENS } from '../../lib/charts/terminal-theme';
 
 interface ScriptWorkspaceProps {
   history: HistoryResponse;
@@ -400,173 +393,103 @@ export const ScriptWorkspace: React.FC<ScriptWorkspaceProps> = ({ history, theme
   };
 
   const t = TERMINAL_TOKENS[theme];
-  const xBase = getTerminalXAxisDefaults(theme);
-  const yRight = getRightYAxisDefaults(theme, 'right');
 
-  const equityOption = useMemo<EChartsCoreOption>(() => {
-    const splitDate = backtest.oosSplitDate;
-    return {
-      ...getTerminalChartBase(theme),
-      tooltip: {
-        trigger: 'axis',
-        confine: true,
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        padding: 0,
-        formatter: buildTerminalTooltip(theme, (v) => (typeof v === 'number' ? fmtNum(v, 3) : '—')),
-      },
-      legend: {
-        type: 'scroll',
-        top: 2,
-        left: 10,
-        right: 64,
-        itemWidth: 10,
-        itemHeight: 3,
-        textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
-      },
-      grid: { left: 12, right: 60, top: 26, bottom: 20 },
-      xAxis: { type: 'category', data: backtest.dates, ...xBase },
-      yAxis: {
-        type: 'value',
-        ...yRight,
-        scale: true,
-        axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${v.toFixed(2)}x` },
-      },
-      dataZoom: [{ type: 'inside', start: 0, end: 100 }],
-      series: [
-        {
-          name: 'Strategy (Net)',
-          type: 'line',
-          showSymbol: false,
-          data: backtest.equityCurve.map((v) => Number(v.toFixed(5))),
-          lineStyle: { color: t.accentPrimary, width: 1.8 },
-          markLine: splitDate
-            ? {
-                silent: true,
-                symbol: 'none',
-                lineStyle: { color: t.warn, type: 'dashed', width: 1 },
-                label: {
-                  formatter: 'OOS SPLIT',
-                  color: t.warn,
-                  fontSize: 9,
-                  fontFamily: TERMINAL_MONO_STACK,
-                  position: 'insideEndTop',
-                },
-                data: [{ xAxis: splitDate }],
-              }
-            : undefined,
-        },
-        {
-          name: 'Buy & Hold',
-          type: 'line',
-          showSymbol: false,
-          data: backtest.bhEquityCurve.map((v) => Number(v.toFixed(5))),
-          lineStyle: { color: t.series[3], width: 1.2, type: 'dashed' },
-        },
-      ],
-    };
-  }, [backtest, theme, t, xBase, yRight]);
+  const lwTimes = useMemo<Time[]>(() =>
+    backtest.dates.map((d) => parseBarTime(d) ?? (`${d.slice(0, 10)}` as Time)),
+  [backtest.dates]);
 
-  const ddOption = useMemo<EChartsCoreOption>(() => {
-    return {
-      ...getTerminalChartBase(theme),
-      tooltip: {
-        trigger: 'axis',
-        confine: true,
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        padding: 0,
-        formatter: buildTerminalTooltip(theme, (v) => (typeof v === 'number' ? fmtPct(v, 2) : '—')),
-      },
-      legend: {
-        type: 'scroll',
-        top: 2,
-        left: 10,
-        right: 64,
-        itemWidth: 10,
-        itemHeight: 3,
-        textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
-      },
-      grid: { left: 12, right: 60, top: 24, bottom: 20 },
-      xAxis: { type: 'category', data: backtest.dates, ...xBase },
-      yAxis: {
-        type: 'value',
-        ...yRight,
-        max: 0,
-        axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(0)}%` },
-      },
-      dataZoom: [{ type: 'inside', start: 0, end: 100 }],
-      series: [
-        {
-          name: 'Strategy DD',
-          type: 'line',
-          showSymbol: false,
-          data: backtest.drawdownPct,
-          lineStyle: { color: t.neg, width: 1.3 },
-          areaStyle: { color: theme === 'dark' ? 'rgba(240,68,82,0.16)' : 'rgba(201,42,62,0.14)' },
-        },
-        {
-          name: 'B&H DD',
-          type: 'line',
-          showSymbol: false,
-          data: backtest.bhDrawdownPct,
-          lineStyle: { color: t.textMuted, width: 1, type: 'dashed' },
-        },
-      ],
-    };
-  }, [backtest, theme, t, xBase, yRight]);
+  const oosVerticalLines = useMemo<VerticalMarkerLine[]>(() => {
+    if (!backtest.oosSplitDate) return [];
+    const tm = parseBarTime(backtest.oosSplitDate);
+    if (!tm) return [];
+    return [{ time: tm, color: t.warn, label: 'OOS SPLIT', dashed: true }];
+  }, [backtest.oosSplitDate, t.warn]);
 
-  const sigPosOption = useMemo<EChartsCoreOption>(() => {
-    return {
-      ...getTerminalChartBase(theme),
-      tooltip: {
-        trigger: 'axis',
-        confine: true,
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        padding: 0,
-        formatter: buildTerminalTooltip(theme, (v) => (typeof v === 'number' ? fmtNum(v, 3) : '—')),
+  const equitySeries = useMemo<LightweightSeriesDef[]>(() => {
+    const multFmt = { type: 'custom' as const, formatter: (v: number) => `${v.toFixed(2)}x`, minMove: 0.001 };
+    return [
+      {
+        id: 'strat',
+        label: 'Strategy (Net)',
+        kind: 'line',
+        data: toLinePoints(lwTimes, backtest.equityCurve.map((v) => Number(v.toFixed(5)))),
+        color: t.accentPrimary,
+        lineWidth: 2,
+        priceFormat: multFmt,
+        valueFormatter: (v) => `${v.toFixed(3)}x`,
       },
-      legend: {
-        type: 'scroll',
-        top: 2,
-        left: 10,
-        right: 64,
-        itemWidth: 10,
-        itemHeight: 3,
-        textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
+      {
+        id: 'bh',
+        label: 'Buy & Hold',
+        kind: 'line',
+        data: toLinePoints(lwTimes, backtest.bhEquityCurve.map((v) => Number(v.toFixed(5)))),
+        color: t.series[3],
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        priceFormat: multFmt,
+        valueFormatter: (v) => `${v.toFixed(3)}x`,
       },
-      grid: { left: 12, right: 60, top: 24, bottom: 44 },
-      xAxis: { type: 'category', data: backtest.dates, ...xBase },
-      yAxis: {
-        type: 'value',
-        ...yRight,
-        scale: true,
+    ];
+  }, [lwTimes, backtest.equityCurve, backtest.bhEquityCurve, t]);
+
+  const ddSeries = useMemo<LightweightSeriesDef[]>(() => {
+    const pFmt = { type: 'custom' as const, formatter: (v: number) => `${(v * 100).toFixed(0)}%`, minMove: 0.001 };
+    return [
+      {
+        id: 'strat-dd',
+        label: 'Strategy DD',
+        kind: 'area',
+        data: toLinePoints(lwTimes, backtest.drawdownPct),
+        lineColor: t.neg,
+        topColor: theme === 'dark' ? 'rgba(240,68,82,0.03)' : 'rgba(201,42,62,0.03)',
+        bottomColor: theme === 'dark' ? 'rgba(240,68,82,0.22)' : 'rgba(201,42,62,0.18)',
+        lineWidth: 2,
+        priceFormat: pFmt,
+        valueFormatter: (v) => fmtPct(v, 2),
       },
-      dataZoom: [{ type: 'inside', start: 0, end: 100 }, getMinimalDataZoom(theme, 0)],
-      series: [
-        {
-          name: 'Signal (raw)',
-          type: 'line',
-          showSymbol: false,
-          data: backtest.signal.map((v) => (Number.isFinite(v) ? v : null)),
-          lineStyle: { color: t.series[4], width: 1.2 },
-        },
-        {
-          name: 'Weight w(t-1)',
-          type: 'bar',
-          data: backtest.positions.map((w) => ({
-            value: w,
-            itemStyle: {
-              color: w >= 0
-                ? (theme === 'dark' ? 'rgba(18,184,134,0.38)' : 'rgba(11,122,75,0.34)')
-                : (theme === 'dark' ? 'rgba(240,68,82,0.38)' : 'rgba(201,42,62,0.34)'),
-            },
-          })),
-        },
-      ],
-    };
-  }, [backtest, theme, t, xBase, yRight]);
+      {
+        id: 'bh-dd',
+        label: 'B&H DD',
+        kind: 'line',
+        data: toLinePoints(lwTimes, backtest.bhDrawdownPct),
+        color: t.textMuted,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        priceFormat: pFmt,
+        valueFormatter: (v) => fmtPct(v, 2),
+      },
+    ];
+  }, [lwTimes, backtest.drawdownPct, backtest.bhDrawdownPct, t, theme]);
+
+  const sigPosSeries = useMemo<LightweightSeriesDef[]>(() => [
+    {
+      id: 'sig',
+      label: 'Signal (raw)',
+      kind: 'line',
+      data: toLinePoints(lwTimes, backtest.signal.map((v) => (Number.isFinite(v) ? v : null))),
+      color: t.series[4],
+      lineWidth: 1,
+      valueFormatter: (v) => fmtNum(v, 3),
+    },
+    {
+      id: 'wt',
+      label: 'Weight w(t-1)',
+      kind: 'histogram',
+      base: 0,
+      data: normalizeUniqueTimes(
+        backtest.positions.map((w, i) => ({
+          time: lwTimes[i],
+          value: w,
+          color:
+            w >= 0
+              ? theme === 'dark' ? 'rgba(18,184,134,0.42)' : 'rgba(11,122,75,0.36)'
+              : theme === 'dark' ? 'rgba(240,68,82,0.42)' : 'rgba(201,42,62,0.36)',
+        })),
+      ),
+      lastValueVisible: false,
+      valueFormatter: (v) => `${fmtNum(v, 2)}x`,
+    },
+  ], [lwTimes, backtest.signal, backtest.positions, t, theme]);
 
   type MatrixRow = {
     split: string;
@@ -886,13 +809,38 @@ export const ScriptWorkspace: React.FC<ScriptWorkspaceProps> = ({ history, theme
 
       {/* 3 Synced Charts */}
       <TerminalPanel title="Strategy Equity Curve (Net of Costs)" subtitle={`Strict t−1 execution lag · OOS Split ${backtest.oosSplitDate ?? '—'}`}>
-        <SyncedChart option={equityOption} height={225} syncGroup="master-sync" testId="script-equity-chart" />
+        <LightweightChart
+          series={equitySeries}
+          verticalLines={oosVerticalLines}
+          height={320}
+          theme={theme}
+          syncGroup="master-sync"
+          dataKey={`${history.meta.symbol}|${history.meta.interval}|script-eq`}
+          testId="script-equity-chart"
+          exportTitle="Strategy Equity Curve"
+        />
       </TerminalPanel>
       <TerminalPanel title="Underwater Drawdown" subtitle="Strategy vs Buy & Hold peak-to-trough decline">
-        <SyncedChart option={ddOption} height={150} syncGroup="master-sync" testId="script-dd-chart" />
+        <LightweightChart
+          series={ddSeries}
+          height={200}
+          theme={theme}
+          syncGroup="master-sync"
+          dataKey={`${history.meta.symbol}|${history.meta.interval}|script-dd`}
+          testId="script-dd-chart"
+          exportTitle="Strategy Underwater Drawdown"
+        />
       </TerminalPanel>
       <TerminalPanel title="Signal Output & Lagged Position Weight" subtitle="Raw AST evaluation vs applied bar position w(t−1)">
-        <SyncedChart option={sigPosOption} height={165} syncGroup="master-sync" testId="script-signal-chart" />
+        <LightweightChart
+          series={sigPosSeries}
+          height={210}
+          theme={theme}
+          syncGroup="master-sync"
+          dataKey={`${history.meta.symbol}|${history.meta.interval}|script-sig`}
+          testId="script-signal-chart"
+          exportTitle="Signal Output & Position Weight"
+        />
       </TerminalPanel>
 
       {/* Bottom 3-Column Grid */}

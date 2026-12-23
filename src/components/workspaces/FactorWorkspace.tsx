@@ -508,7 +508,7 @@ export const FactorWorkspace: React.FC<FactorWorkspaceProps> = ({
           <Panel
             title="Cumulative Return Attribution"
             subtitle="Decomposed actual excess return vs. factor legs & residual"
-            className="xl:col-span-6"
+            className="xl:col-span-7"
             noPad
             actions={
               <div className="flex flex-wrap items-center gap-1">
@@ -525,16 +525,16 @@ export const FactorWorkspace: React.FC<FactorWorkspaceProps> = ({
               </div>
             }
           >
-            <SyncedChart option={cumAttribOption} height={245} syncGroup="master-sync" testId="factor-cum-chart" />
+            <SyncedChart option={cumAttribOption} height={320} syncGroup="master-sync" testId="factor-cum-chart" />
           </Panel>
 
           <Panel
             title="Rolling 63d Factor Loadings"
             subtitle="Time-varying OLS betas against orthogonalized ETF legs"
-            className="xl:col-span-6"
+            className="xl:col-span-5"
             noPad
           >
-            <SyncedChart option={rollBetaOption} height={245} syncGroup="master-sync" testId="factor-betas-chart" />
+            <SyncedChart option={rollBetaOption} height={320} syncGroup="master-sync" testId="factor-betas-chart" />
           </Panel>
         </div>
 
@@ -603,7 +603,7 @@ export const FactorWorkspace: React.FC<FactorWorkspaceProps> = ({
             className="xl:col-span-7"
             noPad
           >
-            <SyncedChart option={zHeatmapOption} height={275} testId="factor-zscore-chart" />
+            <SyncedChart option={zHeatmapOption} height={320} testId="factor-zscore-chart" />
           </Panel>
 
           <Panel

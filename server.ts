@@ -20,7 +20,7 @@ import {
   sanitizeSymbol,
   searchTickers,
 } from './src/server/yahooService';
-import { getCopilotServerStatus, streamCopilotChat, type CopilotChatMessage, type CopilotProvider } from './src/server/copilotService';
+import { formatGeminiErrorMessage, getCopilotServerStatus, streamCopilotChat, type CopilotChatMessage } from './src/server/copilotService';
 import { attachTickHub } from './src/server/tickHub';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -352,13 +352,10 @@ async function startServer() {
     res.json(getCopilotServerStatus());
   });
 
-  // Context-aware Quant Co-Pilot SSE streaming proxy (Gemini + validated OpenAI-compatible)
+  // Context-aware Quant Co-Pilot SSE streaming proxy (Gemini)
   app.post('/api/copilot/chat', async (req, res) => {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const provider: CopilotProvider = body.provider === 'openai-compatible' ? 'openai-compatible' : 'gemini';
     const model = typeof body.model === 'string' ? body.model : undefined;
-    const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl : undefined;
-    const temperature = typeof body.temperature === 'number' ? body.temperature : undefined;
     const contextJson = typeof body.contextJson === 'string' ? body.contextJson.slice(0, 14_000) : undefined;
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
     const messages: CopilotChatMessage[] = rawMessages
@@ -391,10 +388,7 @@ async function startServer() {
     try {
       await streamCopilotChat(
         {
-          provider,
           model,
-          baseUrl,
-          temperature,
           messages,
           contextJson,
           signal: controller.signal,
@@ -403,8 +397,7 @@ async function startServer() {
       );
     } catch (err) {
       if (!controller.signal.aborted) {
-        const msg = err instanceof Error ? err.message : 'Co-Pilot inference request failed.';
-        writeEvent({ error: msg });
+        writeEvent({ error: formatGeminiErrorMessage(err) });
       }
     } finally {
       if (!res.writableEnded) {

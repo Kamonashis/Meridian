@@ -934,7 +934,7 @@ export const AlertWorkspace: React.FC<AlertWorkspaceProps> = ({ theme }) => {
               chartId="alert-activity-chart"
               exportTitle="Signal Activity Timeline"
               option={activityOption}
-              height={170}
+              height={220}
               theme={theme}
               emptyMessage={alertFeed.length === 0 ? 'No signal history recorded yet.' : undefined}
             />

@@ -190,8 +190,8 @@ function tableStyles(p: PdfPalette) {
 }
 
 function buildConditioningText(state: QuantStoreState): string {
-  const reg = state.regimeFilter === 'ALL' ? 'ALL' : state.regimeFilter === 0 ? 'LOW VOL' : state.regimeFilter === 1 ? 'NORMAL' : 'STRESS';
-  return `Regime: ${reg} · Basis: ${state.seriesBasis} · Price: ${state.priceMode}`;
+  const reg = state.regimeFilter === 'ALL' ? 'ALL' : String(state.regimeFilter);
+  return `Regimes: ${state.regimeCount} · Filter: ${reg} · Basis: ${state.seriesBasis} · Price: ${state.priceMode}`;
 }
 
 function buildTimestampText(): string {
@@ -327,7 +327,7 @@ export function exportExecutiveDossierPdf(
   );
 
   const latestRv = ctx?.rv21.filter((v): v is number => v !== null).at(-1) ?? null;
-  const regimeName = ctx?.latestRegime === 0 ? 'LOW VOL' : ctx?.latestRegime === 1 ? 'NORMAL' : ctx?.latestRegime === 2 ? 'STRESS' : '—';
+  const regimeName = ctx?.latestRegime !== null && ctx?.latestRegime !== undefined ? String(ctx.latestRegime) : '—';
   y = drawKpiStrip(doc, p, y, [
     { label: 'Spot Price', value: lastPrice !== null ? fmtPrice(lastPrice, currency) : '—' },
     { label: 'Active Regime', value: regimeName },
@@ -412,16 +412,19 @@ export function exportExecutiveDossierPdf(
     });
     y = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y + 40) + 6;
 
-    y = drawSectionHeading(doc, p, y, '3×3 Empirical Volatility Regime Markov Transition Matrix');
+    const kStates = ctx.markovMatrix.numStates || ctx.regimeCounts.length;
+    y = drawSectionHeading(doc, p, y, `${kStates}×${kStates} Empirical Volatility Regime Markov Transition Matrix`);
     const mp = ctx.markovMatrix.probs;
+    const headRow = ['From \\ To', ...Array.from({ length: kStates }, (_, c) => String(c)), 'Occupancy'];
+    const bodyRows = Array.from({ length: kStates }, (_, r) => [
+      String(r),
+      ...Array.from({ length: kStates }, (_, c) => fmtPct(mp[r]?.[c] ?? 0, 1)),
+      `${ctx.regimeCounts[r] ?? 0} bars`,
+    ]);
     autoTable(doc, {
       startY: y,
-      head: [['From \\ To', 'Low Vol (S=0)', 'Normal (S=1)', 'Stress (S=2)', 'Occupancy']],
-      body: [
-        ['Low Vol (S=0)', fmtPct(mp[0][0], 1), fmtPct(mp[0][1], 1), fmtPct(mp[0][2], 1), `${ctx.regimeCounts[0]} bars`],
-        ['Normal (S=1)', fmtPct(mp[1][0], 1), fmtPct(mp[1][1], 1), fmtPct(mp[1][2], 1), `${ctx.regimeCounts[1]} bars`],
-        ['Stress (S=2)', fmtPct(mp[2][0], 1), fmtPct(mp[2][1], 1), fmtPct(mp[2][2], 1), `${ctx.regimeCounts[2]} bars`],
-      ],
+      head: [headRow],
+      body: bodyRows,
       ...tableStyles(p),
     });
     y = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? y + 35) + 6;

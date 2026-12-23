@@ -20,35 +20,44 @@ import { MathDisplay } from '../MathDisplay';
 import { StatusPill } from '../ui/StatusPill';
 import type { WorkspaceId } from '../../lib/quant/types';
 
-type Provider = 'gemini' | 'openai-compatible';
+interface GeminiModelOption {
+  id: string;
+  label: string;
+}
+
+const DEFAULT_GEMINI_MODELS: GeminiModelOption[] = [
+  { id: 'gemini-helium', label: 'Gemini Helium (Fast · Default)' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite' },
+];
+
+const ALLOWED_GEMINI_IDS = new Set(DEFAULT_GEMINI_MODELS.map((m) => m.id));
 
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   model?: string;
-  provider?: Provider;
   error?: string;
   createdAt: string;
 }
 
 interface CopilotSettings {
-  provider: Provider;
   geminiModel: string;
-  openaiBaseUrl: string;
-  openaiModel: string;
-  temperature: number;
 }
 
 const SETTINGS_KEY = 'mq_copilot_settings_v1';
 
 const DEFAULT_SETTINGS: CopilotSettings = {
-  provider: 'gemini',
   geminiModel: 'gemini-helium',
-  openaiBaseUrl: '',
-  openaiModel: 'gpt-4o-mini',
-  temperature: 0.2,
 };
+
+function sanitizeGeminiModel(raw: unknown): string {
+  if (typeof raw === 'string' && ALLOWED_GEMINI_IDS.has(raw.trim())) {
+    return raw.trim();
+  }
+  return 'gemini-helium';
+}
 
 function loadSettings(): CopilotSettings {
   if (typeof window === 'undefined') return DEFAULT_SETTINGS;
@@ -57,11 +66,7 @@ function loadSettings(): CopilotSettings {
     if (raw) {
       const p = JSON.parse(raw) as Partial<CopilotSettings>;
       return {
-        provider: p.provider === 'openai-compatible' ? 'openai-compatible' : 'gemini',
-        geminiModel: typeof p.geminiModel === 'string' && p.geminiModel.trim() ? p.geminiModel.trim() : 'gemini-helium',
-        openaiBaseUrl: typeof p.openaiBaseUrl === 'string' ? p.openaiBaseUrl : '',
-        openaiModel: typeof p.openaiModel === 'string' && p.openaiModel.trim() ? p.openaiModel.trim() : 'gpt-4o-mini',
-        temperature: typeof p.temperature === 'number' && Number.isFinite(p.temperature) ? Math.max(0, Math.min(2, p.temperature)) : 0.2,
+        geminiModel: sanitizeGeminiModel(p.geminiModel),
       };
     }
   } catch {
@@ -336,10 +341,8 @@ const SafeMarkdown: React.FC<{ content: string }> = ({ content }) => {
 
 interface ServerStatus {
   geminiConfigured: boolean;
-  openaiConfigured: boolean;
   defaultGeminiModel: string;
-  defaultOpenAiBaseUrl: string;
-  defaultOpenAiModel: string;
+  availableModels?: GeminiModelOption[];
 }
 
 export const CopilotDrawer: React.FC = () => {
@@ -433,8 +436,7 @@ export const CopilotDrawer: React.FC = () => {
       id: assistantId,
       role: 'assistant',
       content: '',
-      provider: settings.provider,
-      model: settings.provider === 'gemini' ? settings.geminiModel : settings.openaiModel,
+      model: settings.geminiModel,
       createdAt: new Date().toISOString(),
     };
 
@@ -453,10 +455,7 @@ export const CopilotDrawer: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          provider: settings.provider,
-          model: settings.provider === 'gemini' ? settings.geminiModel : settings.openaiModel,
-          baseUrl: settings.provider === 'openai-compatible' ? settings.openaiBaseUrl : undefined,
-          temperature: settings.provider === 'openai-compatible' ? settings.temperature : undefined,
+          model: settings.geminiModel,
           contextJson: ctx,
           messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
         }),
@@ -566,7 +565,7 @@ export const CopilotDrawer: React.FC = () => {
           </span>
           <StatusPill tone="cached">{workspace}</StatusPill>
           <span className="font-mono text-[9px] text-[var(--text-muted)] truncate hidden sm:inline">
-            {settings.provider === 'gemini' ? 'GEMINI' : 'OAI'}
+            GEMINI
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -652,78 +651,34 @@ export const CopilotDrawer: React.FC = () => {
           data-testid="copilot-settings-panel"
           className="p-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] space-y-2 shrink-0"
         >
-          <div className="flex items-center gap-1">
-            {(['gemini', 'openai-compatible'] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setSettings((s) => ({ ...s, provider: p }))}
-                className={`flex-1 h-6 font-mono text-[9px] font-semibold uppercase tracking-[0.06em] border cursor-pointer ${
-                  settings.provider === p
-                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {p === 'gemini' ? 'GEMINI' : 'OPENAI-COMPAT'}
-              </button>
-            ))}
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-[9px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-primary)]">
+              Gemini Model
+            </span>
+            <span className="font-mono text-[9px] text-[var(--text-muted)]">
+              {serverStatus?.geminiConfigured ? 'Key configured' : 'Key missing'}
+            </span>
           </div>
-
-          {settings.provider === 'gemini' ? (
-            <div className="space-y-1.5">
-              <label className="block font-mono text-[9px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
-                Model ID
-                <input
-                  type="text"
-                  value={settings.geminiModel}
-                  onChange={(e) => setSettings((s) => ({ ...s, geminiModel: e.target.value }))}
-                  className="mt-0.5 w-full h-6 px-1.5 bg-[var(--bg-control)] border border-[var(--border-strong)] font-mono text-[10px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
-                />
-              </label>
-              <div className="font-mono text-[9px] text-[var(--text-muted)] leading-snug">
-                Server credential: {serverStatus?.geminiConfigured ? 'GEMINI_API_KEY configured' : 'Set GEMINI_API_KEY in server secrets'}.
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-1.5">
-              <label className="block font-mono text-[9px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
-                Base URL (HTTPS or localhost)
-                <input
-                  type="text"
-                  value={settings.openaiBaseUrl}
-                  placeholder={serverStatus?.defaultOpenAiBaseUrl || 'http://localhost:11434/v1'}
-                  onChange={(e) => setSettings((s) => ({ ...s, openaiBaseUrl: e.target.value }))}
-                  className="mt-0.5 w-full h-6 px-1.5 bg-[var(--bg-control)] border border-[var(--border-strong)] font-mono text-[10px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
-                />
-              </label>
-              <div className="grid grid-cols-3 gap-1.5">
-                <label className="col-span-2 block font-mono text-[9px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
-                  Model
-                  <input
-                    type="text"
-                    value={settings.openaiModel}
-                    onChange={(e) => setSettings((s) => ({ ...s, openaiModel: e.target.value }))}
-                    className="mt-0.5 w-full h-6 px-1.5 bg-[var(--bg-control)] border border-[var(--border-strong)] font-mono text-[10px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
-                  />
-                </label>
-                <label className="block font-mono text-[9px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
-                  Temp
-                  <input
-                    type="number"
-                    min={0}
-                    max={2}
-                    step={0.1}
-                    value={settings.temperature}
-                    onChange={(e) => setSettings((s) => ({ ...s, temperature: Number(e.target.value) || 0.2 }))}
-                    className="mt-0.5 w-full h-6 px-1.5 bg-[var(--bg-control)] border border-[var(--border-strong)] font-mono text-[10px] text-[var(--text-primary)] tabular-nums focus:outline-none focus:border-[var(--accent-primary)]"
-                  />
-                </label>
-              </div>
-              <div className="font-mono text-[9px] text-[var(--text-muted)] leading-snug">
-                API keys stay server-side via OPENAI_API_KEY env var.
-              </div>
-            </div>
-          )}
+          <label className="block font-mono text-[9px] uppercase tracking-[0.05em] text-[var(--text-muted)]">
+            Model Selection
+            <select
+              data-testid="copilot-gemini-model-select"
+              value={settings.geminiModel}
+              onChange={(e) => setSettings({ geminiModel: sanitizeGeminiModel(e.target.value) })}
+              className="mt-0.5 w-full h-6 px-1.5 bg-[var(--bg-control)] border border-[var(--border-strong)] font-mono text-[10px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+            >
+              {(serverStatus?.availableModels?.length ? serverStatus.availableModels : DEFAULT_GEMINI_MODELS).map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="font-mono text-[9px] text-[var(--text-muted)] leading-snug">
+            {serverStatus?.geminiConfigured
+              ? 'Server credential: GEMINI_API_KEY configured.'
+              : 'Configure GEMINI_API_KEY in Settings > Secrets.'}
+          </div>
         </div>
       )}
 

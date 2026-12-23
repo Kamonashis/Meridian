@@ -10,6 +10,7 @@ import {
   computeVaRComparison,
   fitGPD,
 } from '../../lib/quant/evt';
+import { formatRegimeLabel } from '../../lib/quant/regimes';
 import { SyncedChart } from '../charts/SyncedChart';
 import { KpiStrip, Panel, ToggleChip } from '../terminal/Panel';
 import { EquationDrawer } from '../terminal/EquationDrawer';
@@ -71,9 +72,7 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
     const basisLabel = seriesBasis === 'RESIDUAL' && !conditioned.usingFallbackBasis
       ? `RESIDUAL vs ${quantContext?.benchmarkSymbol ?? '^GSPC'}`
       : 'RAW';
-    const regimeLabel = regimeFilter === 'ALL'
-      ? 'ALL'
-      : regimeFilter === 0 ? 'LOW VOL' : regimeFilter === 1 ? 'NORMAL' : 'STRESS';
+    const regimeLabel = formatRegimeLabel(regimeFilter);
 
     return { dates, rets, losses, varCmp, rolling, gpd, evtRes, hill, meanExcess, nObs: rets.length, basisLabel, regimeLabel };
   }, [bars, priceMode, confidence, thresholdQ, tailSide, quantContext, seriesBasis, regimeFilter]);
@@ -150,11 +149,11 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
       extraCssText: 'box-shadow:none;',
       formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? val.toFixed(3) : '—')),
     },
-    grid: { left: 42, right: 44, top: 26, bottom: 24 },
+    grid: { left: 46, right: 48, top: 46, bottom: 26 },
     xAxis: { type: 'category', data: model.hill.ks.map(String), name: 'k', nameTextStyle: { color: t.textMuted, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...xDefaults },
     yAxis: [
-      { type: 'value', name: 'α̂(k)', nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft, splitNumber: 3 },
-      { type: 'value', name: 'ξ̂(k)', nameTextStyle: { color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitLine: { show: false }, splitNumber: 3 },
+      { type: 'value', name: 'α̂(k)', nameGap: 10, nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft, splitNumber: 3 },
+      { type: 'value', name: 'ξ̂(k)', nameGap: 10, nameTextStyle: { color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitLine: { show: false }, splitNumber: 3 },
     ],
     series: [
       { name: 'Tail Index α̂(k)', type: 'line', yAxisIndex: 0, data: model.hill.alpha.map((v) => Number(v.toFixed(3))), showSymbol: false, lineStyle: { color: t.series[3], width: 1.5 } },
@@ -217,7 +216,7 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
       extraCssText: 'box-shadow:none;',
       formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? val.toFixed(4) : '—')),
     },
-    grid: { left: 12, right: 44, top: 26, bottom: 24 },
+    grid: { left: 12, right: 48, top: 34, bottom: 24 },
     xAxis: { type: 'category', data: model.gpd.exceedances.map((y) => `${(y * 100).toFixed(2)}%`), ...xDefaults },
     yAxis: { type: 'value', min: 0, max: 1, ...yRight, splitNumber: 4 },
     series: [
@@ -306,7 +305,7 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
         )}
         <Panel
           title="Rolling VaR & Expected Shortfall"
-          subtitle={`${model.basisLabel} · ${model.regimeLabel} (N=${model.nObs}) · Historical, Normal, Cornish-Fisher & EVT-GPD`}
+          subtitle={`${model.basisLabel} · ${model.regimeLabel} (N=${model.nObs})`}
           noPad
           actions={
             <>
@@ -338,8 +337,7 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
             </>
           }
         >
-          <SyncedChart option={rollingOption} height={245} syncGroup="master-sync" testId="evt-rolling-chart" />
-          <EquationDrawer equations={equations} />
+          <SyncedChart option={rollingOption} height={340} syncGroup="master-sync" testId="evt-rolling-chart" />
         </Panel>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-px bg-[var(--bg-seam)]">
@@ -354,15 +352,16 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
               </div>
             }
           >
-            <SyncedChart option={hillOption} height={220} testId="evt-hill-chart" />
+            <SyncedChart option={hillOption} height={290} testId="evt-hill-chart" />
           </Panel>
           <Panel title="Mean Excess Plot" subtitle="Diagnostic linearity check for POT threshold u" noPad>
-            <SyncedChart option={meanExcessOption} height={220} testId="evt-me-chart" />
+            <SyncedChart option={meanExcessOption} height={290} testId="evt-me-chart" />
           </Panel>
           <Panel title="GPD Tail Survival Curve" subtitle="Empirical exceedances vs. fitted PWM-MLE GPD" noPad>
-            <SyncedChart option={survivalOption} height={220} testId="evt-survival-chart" />
+            <SyncedChart option={survivalOption} height={290} testId="evt-survival-chart" />
           </Panel>
         </div>
+        <EquationDrawer equations={equations} />
       </div>
     </div>
   );

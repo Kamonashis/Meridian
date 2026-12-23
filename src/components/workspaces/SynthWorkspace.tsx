@@ -4,6 +4,7 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import { EquationItem, HistoryResponse, PriceMode, ThemeMode } from '../../lib/quant/types';
 import { selectPriceSeries } from '../../lib/quant/stats';
 import { computeDrawdowns } from '../../lib/quant/volatility';
+import { getRegimeTint } from '../../lib/quant/regimes';
 import { evaluateFormulaSeries, type SeriesBindings } from '../../lib/quant/script-engine';
 import { SyncedChart } from '../charts/SyncedChart';
 import { Panel } from '../terminal/Panel';
@@ -79,6 +80,7 @@ function loadInitialPanes(): SynthModuleId[] {
 
 export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, priceMode }) => {
   const [panes, setPanes] = useState<SynthModuleId[]>(loadInitialPanes);
+  const [gridCols, setGridCols] = useState<1 | 2>(1);
   const quantContext = useQuantStore((s) => s.quantContext);
   const regimeFilter = useQuantStore((s) => s.regimeFilter);
   const savedScripts = useQuantStore((s) => s.savedScripts);
@@ -228,13 +230,13 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
         for (let i = 1; i <= seriesData.dates.length; i++) {
           const next = i < seriesData.dates.length ? quantContext.barRegimes[i] : null;
           if (next !== cur) {
-            const active = regimeFilter === 'ALL' ? (cur === 0 || cur === 2) : cur === regimeFilter;
+            const active = regimeFilter === 'ALL' ? true : cur === regimeFilter;
             if (active && cur !== null) {
               markAreas.push([
                 {
                   xAxis: seriesData.dates[start],
                   itemStyle: {
-                    color: cur === 0 ? t.regimeLowBg : cur === 2 ? t.regimeStressBg : 'rgba(34,184,207,0.08)',
+                    color: getRegimeTint(cur, quantContext.regimeCount, theme, regimeFilter !== 'ALL'),
                   },
                 },
                 { xAxis: seriesData.dates[i - 1] },
@@ -446,85 +448,106 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          disabled={panes.length >= 4}
-          onClick={addPane}
-          className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] disabled:opacity-40 cursor-pointer transition-colors"
-        >
-          <Plus className="h-3 w-3" /> Add Pane ({panes.length}/4)
-        </button>
+        <div className="flex items-center gap-1.5">
+          <div className="inline-flex items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] overflow-hidden">
+            {([1, 2] as const).map((cols) => (
+              <button
+                key={cols}
+                type="button"
+                onClick={() => setGridCols(cols)}
+                aria-pressed={gridCols === cols}
+                className={`h-[20px] px-2 font-mono text-[10px] cursor-pointer transition-colors ${
+                  gridCols === cols
+                    ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] font-semibold'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {cols}-Col
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={panes.length >= 4}
+            onClick={addPane}
+            className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] disabled:opacity-40 cursor-pointer transition-colors"
+          >
+            <Plus className="h-3 w-3" /> Add Pane ({panes.length}/4)
+          </button>
+        </div>
       </div>
 
-      {panes.map((mod, idx) => (
-        <Panel
-          key={`${mod}-${idx}`}
-          title={getModuleMeta(mod).title}
-          subtitle={getModuleMeta(mod).subtitle}
-          actions={
-            <div className="flex items-center gap-1">
-              <select
-                value={mod}
-                aria-label={`Select module for pane ${idx + 1}`}
-                onChange={(e) => {
-                  const nextMod = e.target.value as SynthModuleId;
-                  setPanes((prev) => prev.map((m, i) => (i === idx ? nextMod : m)));
-                }}
-                className="h-[22px] max-w-[200px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
-              >
-                <optgroup label="Core Quant Modules">
-                  {ALL_MODULES.map((m) => (
-                    <option key={m} value={m}>{MODULE_META[m].title}</option>
-                  ))}
-                </optgroup>
-                {savedScripts.length > 0 && (
-                  <optgroup label="Saved Scripts">
-                    {savedScripts.map((sc) => (
-                      <option key={sc.id} value={`script:${sc.id}`}>
-                        Custom Script: {sc.name}
-                      </option>
+      <div className={`grid gap-px bg-[var(--bg-seam)] ${gridCols === 2 ? 'grid-cols-1 xl:grid-cols-2' : 'grid-cols-1'}`}>
+        {panes.map((mod, idx) => (
+          <Panel
+            key={`${mod}-${idx}`}
+            title={getModuleMeta(mod).title}
+            subtitle={getModuleMeta(mod).subtitle}
+            actions={
+              <div className="flex items-center gap-1">
+                <select
+                  value={mod}
+                  aria-label={`Select module for pane ${idx + 1}`}
+                  onChange={(e) => {
+                    const nextMod = e.target.value as SynthModuleId;
+                    setPanes((prev) => prev.map((m, i) => (i === idx ? nextMod : m)));
+                  }}
+                  className="h-[22px] max-w-[200px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)]"
+                >
+                  <optgroup label="Core Quant Modules">
+                    {ALL_MODULES.map((m) => (
+                      <option key={m} value={m}>{MODULE_META[m].title}</option>
                     ))}
                   </optgroup>
-                )}
-              </select>
-              <button
-                type="button"
-                disabled={idx === 0}
-                onClick={() => movePane(idx, -1)}
-                aria-label="Move pane up"
-                className="inline-flex items-center justify-center h-[22px] w-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-35 cursor-pointer"
-              >
-                <ArrowUp className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                disabled={idx === panes.length - 1}
-                onClick={() => movePane(idx, 1)}
-                aria-label="Move pane down"
-                className="inline-flex items-center justify-center h-[22px] w-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-35 cursor-pointer"
-              >
-                <ArrowDown className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                disabled={panes.length <= 2}
-                onClick={() => removePane(idx)}
-                aria-label="Remove pane"
-                className="inline-flex items-center justify-center h-[22px] w-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:text-[var(--neg)] hover:border-[var(--neg)]/50 disabled:opacity-35 cursor-pointer"
-              >
-                <Trash2 className="h-3 w-3" />
-              </button>
-            </div>
-          }
-        >
-          <SyncedChart
-            option={buildOption(mod, idx === panes.length - 1)}
-            height={idx === 0 ? 225 : 185}
-            syncGroup="master-sync"
-            testId={`synth-pane-${idx}`}
-          />
-        </Panel>
-      ))}
+                  {savedScripts.length > 0 && (
+                    <optgroup label="Saved Scripts">
+                      {savedScripts.map((sc) => (
+                        <option key={sc.id} value={`script:${sc.id}`}>
+                          Custom Script: {sc.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                <button
+                  type="button"
+                  disabled={idx === 0}
+                  onClick={() => movePane(idx, -1)}
+                  aria-label="Move pane up"
+                  className="inline-flex items-center justify-center h-[22px] w-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-35 cursor-pointer"
+                >
+                  <ArrowUp className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={idx === panes.length - 1}
+                  onClick={() => movePane(idx, 1)}
+                  aria-label="Move pane down"
+                  className="inline-flex items-center justify-center h-[22px] w-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-35 cursor-pointer"
+                >
+                  <ArrowDown className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  disabled={panes.length <= 2}
+                  onClick={() => removePane(idx)}
+                  aria-label="Remove pane"
+                  className="inline-flex items-center justify-center h-[22px] w-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-muted)] hover:text-[var(--neg)] hover:border-[var(--neg)]/50 disabled:opacity-35 cursor-pointer"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
+            }
+          >
+            <SyncedChart
+              option={buildOption(mod, idx === panes.length - 1)}
+              height={gridCols === 2 ? 300 : idx === 0 ? 340 : 260}
+              syncGroup="master-sync"
+              testId={`synth-pane-${idx}`}
+            />
+          </Panel>
+        ))}
+      </div>
 
       {quantContext && (
         <EarningsCalibrationStrip

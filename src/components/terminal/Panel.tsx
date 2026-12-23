@@ -43,7 +43,7 @@ export const KpiStrip: React.FC<{ items: KpiItem[] }> = ({ items }) => {
 
 interface PanelProps {
   title: string;
-  subtitle?: string;
+  subtitle?: React.ReactNode;
   actions?: React.ReactNode;
   children: React.ReactNode;
   className?: string;

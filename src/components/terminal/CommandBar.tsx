@@ -26,9 +26,11 @@ export const PRESET_TICKERS = [
 const INTERVAL_OPTS: { value: Interval; label: string }[] = [
   { value: '1m', label: '1m' },
   { value: '5m', label: '5m' },
+  { value: '15m', label: '15m' },
   { value: '1h', label: '1h' },
   { value: '1d', label: '1d' },
   { value: '1wk', label: '1wk' },
+  { value: '1mo', label: '1mo' },
 ];
 
 const RANGE_OPTS: { value: Range; label: string }[] = [

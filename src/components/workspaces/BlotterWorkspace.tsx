@@ -17,7 +17,10 @@ import { TerminalGrid, TerminalPanel } from '../ui/TerminalPanel';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { StatusPill } from '../ui/StatusPill';
 import { EquationDrawer } from '../terminal/EquationDrawer';
+import { type Time } from 'lightweight-charts';
 import { SyncedChart } from '../charts/SyncedChart';
+import { LightweightChart, type LightweightSeriesDef } from '../charts/LightweightChart';
+import { parseBarTime, toLinePoints } from '../charts/lightweightAdapter';
 import {
   TERMINAL_TOKENS,
   buildTerminalTooltip,
@@ -192,60 +195,35 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
     },
   ];
 
-  // 1. Equity Curve & Underwater Drawdown Chart
-  const equityOption = useMemo<EChartsOption>(() => {
-    const base = getTerminalChartBase(theme);
-    const dates = stats.equityCurve.map((p) => p.date);
-    const eq = stats.equityCurve.map((p) => Number(p.equity.toFixed(2)));
-    const dd = stats.equityCurve.map((p) => Number((p.drawdownPct * 100).toFixed(2)));
-    return {
-      ...base,
-      animation: false,
-      grid: [
-        { left: 56, right: 20, top: 26, height: '48%' },
-        { left: 56, right: 20, top: '69%', height: '21%' },
-      ],
-      legend: { top: 2, right: 12, textStyle: { color: tokens.textSecondary, fontSize: 10, fontFamily: 'IBM Plex Mono' } },
-      tooltip: {
-        trigger: 'axis',
-        backgroundColor: tokens.bgElevated,
-        borderColor: tokens.borderStrong,
-        borderWidth: 1,
-        textStyle: { color: tokens.textPrimary, fontSize: 10, fontFamily: 'IBM Plex Mono' },
-        formatter: buildTerminalTooltip(theme) as never,
+  // 1. Equity Curve & Underwater Drawdown Chart (lightweight-charts)
+  const equitySeries = useMemo<LightweightSeriesDef[]>(() => {
+    const times: Time[] = stats.equityCurve.map((p) => parseBarTime(p.date) ?? (p.date as Time));
+    return [
+      {
+        id: 'equity',
+        label: 'Equity ($)',
+        kind: 'line',
+        priceScaleId: 'right',
+        data: toLinePoints(times, stats.equityCurve.map((p) => Number(p.equity.toFixed(2)))),
+        color: tokens.series[0],
+        lineWidth: 2,
+        priceFormat: { type: 'custom', formatter: (v: number) => `$${Math.round(v).toLocaleString('en-US')}`, minMove: 1 },
+        valueFormatter: (v) => `$${Math.round(v).toLocaleString('en-US')}`,
       },
-      xAxis: [
-        { type: 'category', data: dates, gridIndex: 0, axisLabel: { show: false }, axisLine: { lineStyle: { color: tokens.borderStrong } } },
-        { type: 'category', data: dates, gridIndex: 1, axisLabel: { color: tokens.textMuted, fontSize: 9, fontFamily: 'IBM Plex Mono' }, axisLine: { lineStyle: { color: tokens.borderStrong } } },
-      ],
-      yAxis: [
-        { type: 'value', scale: true, gridIndex: 0, splitLine: { lineStyle: { color: tokens.splitLine } }, axisLabel: { color: tokens.textMuted, fontSize: 9, fontFamily: 'IBM Plex Mono' } },
-        { type: 'value', max: 0, gridIndex: 1, splitLine: { lineStyle: { color: tokens.splitLine } }, axisLabel: { color: tokens.textMuted, fontSize: 9, fontFamily: 'IBM Plex Mono', formatter: '{value}%' } },
-      ],
-      series: [
-        {
-          name: 'Equity ($)',
-          type: 'line',
-          xAxisIndex: 0,
-          yAxisIndex: 0,
-          data: eq,
-          showSymbol: true,
-          symbolSize: 4,
-          lineStyle: { color: tokens.series[0], width: 2 },
-          itemStyle: { color: tokens.series[0] },
-        },
-        {
-          name: 'Drawdown (%)',
-          type: 'line',
-          xAxisIndex: 1,
-          yAxisIndex: 1,
-          data: dd,
-          showSymbol: false,
-          lineStyle: { color: tokens.neg, width: 1.5 },
-          areaStyle: { color: tokens.neg, opacity: 0.18 },
-        },
-      ],
-    };
+      {
+        id: 'drawdown',
+        label: 'Drawdown (%)',
+        kind: 'area',
+        priceScaleId: 'left',
+        data: toLinePoints(times, stats.equityCurve.map((p) => Number((p.drawdownPct * 100).toFixed(2)))),
+        lineColor: tokens.neg,
+        topColor: theme === 'dark' ? 'rgba(240,68,82,0.04)' : 'rgba(201,42,62,0.04)',
+        bottomColor: theme === 'dark' ? 'rgba(240,68,82,0.22)' : 'rgba(201,42,62,0.16)',
+        lineWidth: 1,
+        priceFormat: { type: 'custom', formatter: (v: number) => `${v.toFixed(1)}%`, minMove: 0.1 },
+        valueFormatter: (v) => `${v.toFixed(2)}%`,
+      },
+    ];
   }, [stats.equityCurve, theme, tokens]);
 
   // 2. MAE% vs Return% Scatter
@@ -482,22 +460,29 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)] flex-1">
           {/* Left Main Column (xl:col-span-8) */}
           <div className="xl:col-span-8 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
-            <TerminalPanel title="Cumulative Equity & Underwater Drawdown" subtitle={`Base $${initialCapital.toLocaleString()}`} className="bg-[var(--bg-panel)]">
-              <div className="h-[250px] w-full">
-                <SyncedChart option={equityOption} height={250} chartId="blotter-equity" exportTitle="Blotter Equity & Drawdown" syncGroup="master-sync" />
-              </div>
+            <TerminalPanel title="Cumulative Equity & Underwater Drawdown" subtitle={`Base $${initialCapital.toLocaleString()}`} className="bg-[var(--bg-panel)]" noPadding>
+              <LightweightChart
+                series={equitySeries}
+                height={270}
+                theme={theme}
+                chartId="blotter-equity"
+                exportTitle="Blotter Equity & Drawdown"
+                syncGroup={false}
+                dataKey={`blotter|${statusFilter}|${initialCapital}|${filtered.length}`}
+                rightScaleMargins={{ top: 0.08, bottom: 0.36 }}
+                leftScaleMargins={{ top: 0.66, bottom: 0.04 }}
+                leftAxisLabel="DD %"
+                rightAxisLabel="Equity $"
+                testId="blotter-equity-chart"
+              />
             </TerminalPanel>
 
             <TerminalGrid cols="grid-cols-1 md:grid-cols-2">
               <TerminalPanel title="MAE% vs Return%" subtitle="Adverse excursion efficiency" className="bg-[var(--bg-panel)]">
-                <div className="h-[190px] w-full">
-                  <SyncedChart option={maeOption} height={190} chartId="blotter-mae" exportTitle="MAE vs Return" />
-                </div>
+                <SyncedChart option={maeOption} height={230} chartId="blotter-mae" exportTitle="MAE vs Return" />
               </TerminalPanel>
               <TerminalPanel title="MFE% vs Return%" subtitle="Favorable excursion capture" className="bg-[var(--bg-panel)]">
-                <div className="h-[190px] w-full">
-                  <SyncedChart option={mfeOption} height={190} chartId="blotter-mfe" exportTitle="MFE vs Return" />
-                </div>
+                <SyncedChart option={mfeOption} height={230} chartId="blotter-mfe" exportTitle="MFE vs Return" />
               </TerminalPanel>
             </TerminalGrid>
 
@@ -766,9 +751,7 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
             </TerminalPanel>
 
             <TerminalPanel title="Outcome Distribution" subtitle="Realized R-Multiples / Net P&L" className="bg-[var(--bg-panel)]">
-              <div className="h-[175px] w-full">
-                <SyncedChart option={histOption} height={175} chartId="blotter-hist" exportTitle="Blotter Outcome Distribution" />
-              </div>
+              <SyncedChart option={histOption} height={200} chartId="blotter-hist" exportTitle="Blotter Outcome Distribution" />
             </TerminalPanel>
           </div>
         </div>

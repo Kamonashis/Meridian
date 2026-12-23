@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import type { EChartsCoreOption } from 'echarts';
+import { LineStyle, type SeriesMarker, type Time } from 'lightweight-charts';
 import { useShallow } from 'zustand/react/shallow';
 import type { EquationItem, HistoryResponse, ThemeMode } from '../../lib/quant/types';
 import {
@@ -11,15 +11,15 @@ import {
   type StructuralBreakPoint,
 } from '../../lib/quant/pairs';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
-import { MASTER_SYNC_GROUP, SyncedChart } from '../charts/SyncedChart';
+import { MASTER_SYNC_GROUP } from '../charts/SyncedChart';
+import { LightweightChart, type LightweightSeriesDef } from '../charts/LightweightChart';
 import {
-  TERMINAL_MONO_STACK,
-  TERMINAL_TOKENS,
-  buildTerminalTooltip,
-  getRightYAxisDefaults,
-  getTerminalChartBase,
-  getTerminalXAxisDefaults,
-} from '../../lib/charts/terminal-theme';
+  parseBarTime,
+  timeSortKey,
+  toLinePoints,
+  type VerticalMarkerLine,
+} from '../charts/lightweightAdapter';
+import { TERMINAL_TOKENS } from '../../lib/charts/terminal-theme';
 import { fmtNum, fmtPct } from '../../lib/format';
 import { KpiCell, KpiStrip } from '../ui/KpiStrip';
 import { TerminalPanel } from '../ui/TerminalPanel';
@@ -141,339 +141,254 @@ export const PairsWorkspace: React.FC<PairsWorkspaceProps> = ({ history, theme }
     : null;
 
   const t = TERMINAL_TOKENS[theme];
-  const xBase = getTerminalXAxisDefaults(theme);
-  const yLeft = getRightYAxisDefaults(theme, 'left');
-  const yRight = getRightYAxisDefaults(theme, 'right');
 
-  // Pane 1 (230px): Rebased Leg 1 vs Leg 2 + Structural Break vertical markLines
-  const pane1Option = useMemo<EChartsCoreOption>(() => {
-    if (!analysis || analysis.aligned.nObs < 5) return {};
+  // Pane 1: Rebased Leg 1 vs Leg 2 + Structural Break vertical lines
+  const { rebasedSeries, breakVerticalLines } = useMemo(() => {
+    if (!analysis || analysis.aligned.nObs < 5) {
+      return { rebasedSeries: [] as LightweightSeriesDef[], breakVerticalLines: [] as VerticalMarkerLine[] };
+    }
     const { dates, rawY, rawX } = analysis.aligned;
+    const times: Time[] = dates.map((d) => parseBarTime(d) ?? (d as Time));
     const y0 = rawY[0] || 1;
     const x0 = rawX[0] || 1;
     const rebasedY = rawY.map((v) => Number(((v / y0) * 100).toFixed(2)));
     const rebasedX = rawX.map((v) => Number(((v / x0) * 100).toFixed(2)));
 
-    const breakLines = analysis.structuralBreaks.breaks.map((b, idx) => ({
-      xAxis: b.date,
-      label: {
-        formatter: `Brk ${b.date.slice(2, 7)}`,
-        position: 'insideEndTop' as const,
-        distance: idx % 2 === 0 ? 2 : 12,
-        color: t.neg,
-        fontFamily: TERMINAL_MONO_STACK,
-        fontSize: 9,
-      },
-      lineStyle: { color: t.neg, width: 1, type: 'dashed' as const },
+    const vLines: VerticalMarkerLine[] = analysis.structuralBreaks.breaks.map((b) => ({
+      time: parseBarTime(b.date) ?? (b.date as Time),
+      color: t.neg,
+      label: `Brk ${b.date.slice(2, 7)}`,
+      dashed: true,
     }));
 
-    const base = getTerminalChartBase(theme, { hasLeftAxis: true, hasZoom: false });
     return {
-      ...base,
-      animation: false,
-      grid: { top: 18, left: 48, right: 20, bottom: 24 },
-      tooltip: {
-        ...base.tooltip,
-        formatter: buildTerminalTooltip(theme, (val) => `${Number(val).toFixed(2)}`),
-      },
-      xAxis: { type: 'category', data: dates, ...xBase },
-      yAxis: {
-        type: 'value',
-        scale: true,
-        ...yLeft,
-        axisLabel: { ...yLeft.axisLabel, formatter: (v: number) => `${v.toFixed(0)}` },
-      },
-      series: [
+      breakVerticalLines: vLines,
+      rebasedSeries: [
         {
-          name: `${symbol} (Rebased)`,
-          type: 'line',
-          data: rebasedY,
-          showSymbol: false,
-          lineStyle: { color: t.accentPrimary, width: 1.6 },
-          markLine: breakLines.length > 0 ? { symbol: 'none', data: breakLines } : undefined,
+          id: 'leg1',
+          label: symbol,
+          kind: 'line' as const,
+          data: toLinePoints(times, rebasedY),
+          color: t.accentPrimary,
+          lineWidth: 2 as const,
+          valueFormatter: (v: number) => fmtNum(v, 1),
         },
         {
-          name: `${pairsLeg2} (Rebased)`,
-          type: 'line',
-          data: rebasedX,
-          showSymbol: false,
-          lineStyle: { color: t.series[3], width: 1.5 },
+          id: 'leg2',
+          label: pairsLeg2,
+          kind: 'line' as const,
+          data: toLinePoints(times, rebasedX),
+          color: t.series[3],
+          lineWidth: 1 as const,
+          valueFormatter: (v: number) => fmtNum(v, 1),
         },
       ],
     };
-  }, [analysis, symbol, pairsLeg2, theme, t, xBase, yLeft]);
+  }, [analysis, symbol, pairsLeg2, t]);
 
-  // Pane 2 (220px): Spread Z-Score + Thresholds + Trade Entry/Exit Markers
-  const pane2Option = useMemo<EChartsCoreOption>(() => {
-    if (!analysis || !activeBacktest) return {};
-    const dates = activeBacktest.dates;
-    const zVals = activeBacktest.zScores.map((z) => (z === null ? null : Number(z.toFixed(3))));
-    const longEntries: [string, number][] = [];
-    const shortEntries: [string, number][] = [];
-    const exits: [string, number][] = [];
-
+  // Pane 2: Spread Z-Score + Thresholds + Trade Entry/Exit Markers
+  const zscoreSeries = useMemo<LightweightSeriesDef[]>(() => {
+    if (!analysis || !activeBacktest) return [];
+    const times: Time[] = activeBacktest.dates.map((d) => parseBarTime(d) ?? (d as Time));
+    const markers: SeriesMarker<Time>[] = [];
     for (const tr of activeBacktest.trades) {
-      if (tr.side === 'LONG SPREAD') longEntries.push([tr.entryDate, tr.entryZ]);
-      else shortEntries.push([tr.entryDate, tr.entryZ]);
-      exits.push([tr.exitDate, tr.exitZ]);
+      markers.push({
+        time: parseBarTime(tr.entryDate) ?? (tr.entryDate as Time),
+        position: tr.side === 'LONG SPREAD' ? 'belowBar' : 'aboveBar',
+        color: tr.side === 'LONG SPREAD' ? t.pos : t.neg,
+        shape: tr.side === 'LONG SPREAD' ? 'arrowUp' : 'arrowDown',
+        text: tr.side === 'LONG SPREAD' ? 'L' : 'S',
+      });
+      markers.push({
+        time: parseBarTime(tr.exitDate) ?? (tr.exitDate as Time),
+        position: 'inBar',
+        color: t.accentPrimary,
+        shape: 'circle',
+        text: 'X',
+      });
     }
+    markers.sort((a, b) => timeSortKey(a.time) - timeSortKey(b.time));
 
-    const base = getTerminalChartBase(theme, { hasLeftAxis: true, hasZoom: false });
-    return {
-      ...base,
-      animation: false,
-      grid: { top: 14, left: 48, right: 38, bottom: 24 },
-      tooltip: {
-        ...base.tooltip,
-        formatter: buildTerminalTooltip(theme, (val) => {
-          const v = Array.isArray(val) ? Number(val[1]) : Number(val);
-          return Number.isFinite(v) ? `${v.toFixed(2)}σ` : '—';
-        }),
+    return [
+      {
+        id: 'zscore',
+        label: 'Spread Z',
+        kind: 'line',
+        data: toLinePoints(times, activeBacktest.zScores.map((z) => (z === null ? null : Number(z.toFixed(3))))),
+        color: t.series[0],
+        lineWidth: 2,
+        priceFormat: { type: 'custom', formatter: (v: number) => `${v.toFixed(1)}σ`, minMove: 0.01 },
+        valueFormatter: (v) => `${v.toFixed(2)}σ`,
+        markers,
+        priceLines: [
+          { price: pairsEntryZ, title: `+${pairsEntryZ}`, color: t.neg, lineStyle: LineStyle.Dashed, lineWidth: 1 },
+          { price: -pairsEntryZ, title: `-${pairsEntryZ}`, color: t.pos, lineStyle: LineStyle.Dashed, lineWidth: 1 },
+          { price: pairsExitZ, title: '', color: t.textMuted, lineStyle: LineStyle.Dotted, lineWidth: 1, axisLabelVisible: false },
+          { price: -pairsExitZ, title: '', color: t.textMuted, lineStyle: LineStyle.Dotted, lineWidth: 1, axisLabelVisible: false },
+          { price: pairsStopZ, title: `+${pairsStopZ}`, color: t.warn, lineStyle: LineStyle.Dotted, lineWidth: 1 },
+          { price: -pairsStopZ, title: `-${pairsStopZ}`, color: t.warn, lineStyle: LineStyle.Dotted, lineWidth: 1 },
+        ],
       },
-      xAxis: { type: 'category', data: dates, ...xBase },
-      yAxis: {
-        type: 'value',
-        scale: true,
-        ...yLeft,
-        axisLabel: { ...yLeft.axisLabel, formatter: (v: number) => `${v.toFixed(1)}σ` },
-      },
-      series: [
-        {
-          name: 'Spread Z-Score',
-          type: 'line',
-          data: zVals,
-          showSymbol: false,
-          lineStyle: { color: t.series[0], width: 1.4 },
-          markLine: {
-            symbol: 'none',
-            silent: true,
-            label: { fontSize: 9, fontFamily: TERMINAL_MONO_STACK, color: t.textMuted, position: 'insideEndTop' },
-            data: [
-              { yAxis: pairsEntryZ, lineStyle: { color: t.neg, type: 'dashed', width: 1 }, label: { formatter: `+${pairsEntryZ}`, color: t.neg } },
-              { yAxis: -pairsEntryZ, lineStyle: { color: t.pos, type: 'dashed', width: 1 }, label: { formatter: `-${pairsEntryZ}`, color: t.pos, position: 'insideEndBottom' } },
-              { yAxis: pairsExitZ, lineStyle: { color: t.textMuted, type: 'dotted', width: 1 }, label: { show: false } },
-              { yAxis: -pairsExitZ, lineStyle: { color: t.textMuted, type: 'dotted', width: 1 }, label: { show: false } },
-              { yAxis: pairsStopZ, lineStyle: { color: t.warn, type: 'dotted', width: 1 }, label: { formatter: `+${pairsStopZ}`, color: t.warn } },
-              { yAxis: -pairsStopZ, lineStyle: { color: t.warn, type: 'dotted', width: 1 }, label: { formatter: `-${pairsStopZ}`, color: t.warn, position: 'insideEndBottom' } },
-            ],
-          },
-        },
-        {
-          name: 'Long Entry',
-          type: 'scatter',
-          data: longEntries,
-          symbol: 'triangle',
-          symbolSize: 8,
-          itemStyle: { color: t.pos },
-        },
-        {
-          name: 'Short Entry',
-          type: 'scatter',
-          data: shortEntries,
-          symbol: 'triangle',
-          symbolRotate: 180,
-          symbolSize: 8,
-          itemStyle: { color: t.neg },
-        },
-        {
-          name: 'Exit',
-          type: 'scatter',
-          data: exits,
-          symbol: 'diamond',
-          symbolSize: 7,
-          itemStyle: { color: t.accentPrimary },
-        },
-      ],
-    };
-  }, [analysis, activeBacktest, pairsEntryZ, pairsExitZ, pairsStopZ, theme, t, xBase, yLeft]);
+    ];
+  }, [analysis, activeBacktest, pairsEntryZ, pairsExitZ, pairsStopZ, t]);
 
-  // Pane 3 (180px): Kalman Beta ±1σ Envelope vs Rolling 63d OLS vs Static OLS
-  const pane3Option = useMemo<EChartsCoreOption>(() => {
-    if (!analysis) return {};
+  // Pane 3: Kalman Beta ±1σ Envelope vs Rolling 63d OLS vs Static OLS
+  const betaSeries = useMemo<LightweightSeriesDef[]>(() => {
+    if (!analysis) return [];
     const { dates, beta, betaStd } = analysis.kalman;
+    const times: Time[] = dates.map((d) => parseBarTime(d) ?? (d as Time));
     const upper = beta.map((b, i) => Number((b + betaStd[i]).toFixed(4)));
     const lower = beta.map((b, i) => Number((b - betaStd[i]).toFixed(4)));
     const staticBeta = Number(analysis.engleGranger.beta.toFixed(4));
+    const bandColor = theme === 'dark' ? 'rgba(229,160,13,0.45)' : 'rgba(180,105,14,0.45)';
 
-    const base = getTerminalChartBase(theme, { hasLeftAxis: true, hasZoom: false });
-    return {
-      ...base,
-      animation: false,
-      grid: { top: 14, left: 48, right: 38, bottom: 24 },
-      tooltip: {
-        ...base.tooltip,
-        formatter: buildTerminalTooltip(theme, (val) => fmtNum(Number(val), 3)),
+    return [
+      {
+        id: 'kalman_beta',
+        label: 'Kalman β',
+        kind: 'line',
+        data: toLinePoints(times, beta.map((b) => Number(b.toFixed(4)))),
+        color: t.accentPrimary,
+        lineWidth: 2,
+        priceFormat: { type: 'custom', formatter: (v: number) => fmtNum(v, 2), minMove: 0.001 },
+        valueFormatter: (v) => fmtNum(v, 3),
+        priceLines: [
+          { price: staticBeta, title: `OLS ${staticBeta.toFixed(2)}`, color: t.textMuted, lineStyle: LineStyle.Dashed, lineWidth: 1 },
+        ],
       },
-      xAxis: { type: 'category', data: dates, ...xBase },
-      yAxis: {
-        type: 'value',
-        scale: true,
-        ...yLeft,
-        axisLabel: { ...yLeft.axisLabel, formatter: (v: number) => fmtNum(v, 2) },
+      {
+        id: 'kalman_upper',
+        label: 'β +1σ',
+        kind: 'line',
+        data: toLinePoints(times, upper),
+        color: bandColor,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        lastValueVisible: false,
+        showInLegend: false,
+        valueFormatter: (v) => fmtNum(v, 3),
       },
-      series: [
-        {
-          name: 'Kalman β +1σ',
-          type: 'line',
-          data: upper,
-          showSymbol: false,
-          lineStyle: { color: t.accentPrimary, width: 0.7, opacity: 0.45, type: 'dashed' },
-        },
-        {
-          name: 'Kalman β -1σ',
-          type: 'line',
-          data: lower,
-          showSymbol: false,
-          lineStyle: { color: t.accentPrimary, width: 0.7, opacity: 0.45, type: 'dashed' },
-        },
-        {
-          name: 'Kalman β_t',
-          type: 'line',
-          data: beta.map((b) => Number(b.toFixed(4))),
-          showSymbol: false,
-          lineStyle: { color: t.accentPrimary, width: 1.7 },
-        },
-        {
-          name: 'Rolling 63d OLS β',
-          type: 'line',
-          data: analysis.rollingOlsBeta.map((v) => (v === null ? null : Number(v.toFixed(4)))),
-          showSymbol: false,
-          lineStyle: { color: t.series[3], width: 1.2 },
-          markLine: {
-            symbol: 'none',
-            silent: true,
-            data: [
-              {
-                yAxis: staticBeta,
-                lineStyle: { color: t.textMuted, width: 1, type: 'dashed' },
-                label: {
-                  formatter: `OLS ${staticBeta.toFixed(2)}`,
-                  position: 'insideEndTop',
-                  color: t.textMuted,
-                  fontSize: 9,
-                },
-              },
-            ],
-          },
-        },
-      ],
-    };
-  }, [analysis, theme, t, xBase, yLeft]);
+      {
+        id: 'kalman_lower',
+        label: 'β -1σ',
+        kind: 'line',
+        data: toLinePoints(times, lower),
+        color: bandColor,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        lastValueVisible: false,
+        showInLegend: false,
+        valueFormatter: (v) => fmtNum(v, 3),
+      },
+      {
+        id: 'rolling_ols',
+        label: 'Roll 63d OLS',
+        kind: 'line',
+        data: toLinePoints(times, analysis.rollingOlsBeta.map((v) => (v === null ? null : Number(v.toFixed(4))))),
+        color: t.series[3],
+        lineWidth: 1,
+        valueFormatter: (v) => fmtNum(v, 3),
+      },
+    ];
+  }, [analysis, theme, t]);
 
-  // Pane 4 (170px): Toggleable CUSUM & 5% Bounds | Rolling Hurst (126d) | Spread Equity Curve
-  const pane4Option = useMemo<EChartsCoreOption>(() => {
-    if (!analysis) return {};
-    const base = getTerminalChartBase(theme, { hasLeftAxis: true, hasZoom: false });
-
+  // Pane 4: Toggleable CUSUM & 5% Bounds | Rolling Hurst (126d) | Spread Equity Curve
+  const diagSeries = useMemo<LightweightSeriesDef[]>(() => {
+    if (!analysis) return [];
     if (diagTab === 'cusum') {
       const c = analysis.cusum;
-      return {
-        ...base,
-        animation: false,
-        grid: { top: 14, left: 48, right: 20, bottom: 24 },
-        tooltip: {
-          ...base.tooltip,
-          formatter: buildTerminalTooltip(theme, (val) => fmtNum(Number(val), 2)),
+      const times: Time[] = c.dates.map((d) => parseBarTime(d) ?? (d as Time));
+      return [
+        {
+          id: 'cusum',
+          label: 'CUSUM W_r',
+          kind: 'line',
+          data: toLinePoints(times, c.cusum.map((v) => (v === null ? null : Number(v.toFixed(3))))),
+          color: t.series[3],
+          lineWidth: 2,
+          valueFormatter: (v) => fmtNum(v, 2),
         },
-        xAxis: { type: 'category', data: c.dates, ...xBase },
-        yAxis: { type: 'value', scale: true, ...yLeft },
-        series: [
-          {
-            name: 'Recursive CUSUM W_r',
-            type: 'line',
-            data: c.cusum.map((v) => (v === null ? null : Number(v.toFixed(3)))),
-            showSymbol: false,
-            lineStyle: { color: t.series[3], width: 1.5 },
-          },
-          {
-            name: '+5% Bound',
-            type: 'line',
-            data: c.upperBound5pct.map((v) => (v === null ? null : Number(v.toFixed(3)))),
-            showSymbol: false,
-            lineStyle: { color: t.neg, width: 1, type: 'dashed' },
-          },
-          {
-            name: '-5% Bound',
-            type: 'line',
-            data: c.lowerBound5pct.map((v) => (v === null ? null : Number(v.toFixed(3)))),
-            showSymbol: false,
-            lineStyle: { color: t.neg, width: 1, type: 'dashed' },
-          },
-        ],
-      };
+        {
+          id: 'cusum_up',
+          label: '+5% Bound',
+          kind: 'line',
+          data: toLinePoints(times, c.upperBound5pct.map((v) => (v === null ? null : Number(v.toFixed(3))))),
+          color: t.neg,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          lastValueVisible: false,
+          valueFormatter: (v) => fmtNum(v, 2),
+        },
+        {
+          id: 'cusum_dn',
+          label: '-5% Bound',
+          kind: 'line',
+          data: toLinePoints(times, c.lowerBound5pct.map((v) => (v === null ? null : Number(v.toFixed(3))))),
+          color: t.neg,
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          lastValueVisible: false,
+          valueFormatter: (v) => fmtNum(v, 2),
+        },
+      ];
     }
 
     if (diagTab === 'hurst') {
-      return {
-        ...base,
-        animation: false,
-        grid: { top: 14, left: 48, right: 20, bottom: 24 },
-        tooltip: {
-          ...base.tooltip,
-          formatter: buildTerminalTooltip(theme, (val) => fmtNum(Number(val), 3)),
+      const times: Time[] = analysis.aligned.dates.map((d) => parseBarTime(d) ?? (d as Time));
+      return [
+        {
+          id: 'hurst',
+          label: 'Hurst (126d)',
+          kind: 'line',
+          data: toLinePoints(times, analysis.rollingHurst126.map((v) => (v === null ? null : Number(v.toFixed(3))))),
+          color: t.accentPrimary,
+          lineWidth: 2,
+          priceFormat: { type: 'custom', formatter: (v: number) => fmtNum(v, 2), minMove: 0.001 },
+          valueFormatter: (v) => fmtNum(v, 3),
+          priceLines: [
+            { price: 0.5, title: '0.50 RW', color: t.textMuted, lineStyle: LineStyle.Dashed, lineWidth: 1 },
+            { price: 0.45, title: '0.45 MR', color: t.pos, lineStyle: LineStyle.Dotted, lineWidth: 1 },
+            { price: 0.55, title: '0.55 TR', color: t.neg, lineStyle: LineStyle.Dotted, lineWidth: 1 },
+          ],
         },
-        xAxis: { type: 'category', data: analysis.aligned.dates, ...xBase },
-        yAxis: { type: 'value', min: 0.1, max: 0.9, ...yLeft },
-        series: [
-          {
-            name: 'Rolling Hurst (126d)',
-            type: 'line',
-            data: analysis.rollingHurst126.map((v) => (v === null ? null : Number(v.toFixed(3)))),
-            showSymbol: false,
-            lineStyle: { color: t.accentPrimary, width: 1.5 },
-            markLine: {
-              symbol: 'none',
-              silent: true,
-              data: [
-                { yAxis: 0.5, lineStyle: { color: t.textMuted, type: 'dashed', width: 1 } },
-                { yAxis: 0.45, lineStyle: { color: t.pos, type: 'dotted', width: 1 } },
-                { yAxis: 0.55, lineStyle: { color: t.neg, type: 'dotted', width: 1 } },
-              ],
-            },
-          },
-        ],
-      };
+      ];
     }
 
-    // equity curve
     const bt = activeBacktest;
-    if (!bt) return {};
-    return {
-      ...base,
-      animation: false,
-      grid: { top: 14, left: 48, right: 48, bottom: 24 },
-      tooltip: {
-        ...base.tooltip,
-        formatter: buildTerminalTooltip(theme, (val, sName) =>
-          sName === 'Equity ($1)' ? fmtNum(Number(val), 3) : `${Number(val)}`,
-        ),
+    if (!bt) return [];
+    const times: Time[] = bt.dates.map((d) => parseBarTime(d) ?? (d as Time));
+    return [
+      {
+        id: 'equity',
+        label: 'Equity ($1)',
+        kind: 'area',
+        priceScaleId: 'right',
+        data: toLinePoints(times, bt.equityCurve.map((v) => Number(v.toFixed(4)))),
+        lineColor: t.pos,
+        topColor: theme === 'dark' ? 'rgba(18,184,134,0.18)' : 'rgba(11,122,75,0.14)',
+        bottomColor: 'rgba(18,184,134,0.0)',
+        lineWidth: 2,
+        priceFormat: { type: 'custom', formatter: (v: number) => fmtNum(v, 2), minMove: 0.001 },
+        valueFormatter: (v) => fmtNum(v, 3),
       },
-      xAxis: { type: 'category', data: bt.dates, ...xBase },
-      yAxis: [
-        { type: 'value', scale: true, ...yLeft },
-        { type: 'value', min: -1.5, max: 1.5, ...yRight, splitLine: { show: false } },
-      ],
-      series: [
-        {
-          name: 'Equity ($1)',
-          type: 'line',
-          yAxisIndex: 0,
-          data: bt.equityCurve.map((v) => Number(v.toFixed(4))),
-          showSymbol: false,
-          lineStyle: { color: t.pos, width: 1.6 },
-        },
-        {
-          name: 'Position',
-          type: 'line',
-          step: 'end',
-          yAxisIndex: 1,
-          data: bt.positions,
-          showSymbol: false,
-          lineStyle: { color: t.series[1], width: 1, type: 'dotted' },
-        },
-      ],
-    };
-  }, [analysis, activeBacktest, diagTab, theme, t, xBase, yLeft, yRight]);
+      {
+        id: 'position',
+        label: 'Pos',
+        kind: 'histogram',
+        priceScaleId: 'left',
+        data: bt.positions.map((pos, i) => ({
+          time: times[i],
+          value: pos,
+          color: pos > 0
+            ? (theme === 'dark' ? 'rgba(18,184,134,0.28)' : 'rgba(11,122,75,0.22)')
+            : pos < 0
+              ? (theme === 'dark' ? 'rgba(240,68,82,0.28)' : 'rgba(201,42,62,0.22)')
+              : 'transparent',
+        })),
+        valueFormatter: (v) => (v > 0 ? '+1 LONG' : v < 0 ? '-1 SHORT' : 'FLAT'),
+      },
+    ];
+  }, [analysis, activeBacktest, diagTab, theme, t]);
 
   const matrixRows: CointMatrixRow[] = useMemo(() => {
     if (!analysis) return [];
@@ -849,64 +764,58 @@ export const PairsWorkspace: React.FC<PairsWorkspaceProps> = ({ history, theme }
 
           {/* Main Asymmetric Grid */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
-            {/* Left Column (8 cols): 4 Synchronized Panes */}
+            {/* Left Column (8 cols): Hero Pair Paths, paired Z-Score/Beta, Stability Diagnostics */}
             <div className="xl:col-span-8 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
               <TerminalPanel
                 title={`Aligned Pair Paths (${symbol} vs ${pairsLeg2})`}
                 subtitle={`Rebased = 100 · Basis: ${pairsBasis.toUpperCase()} · N=${analysis?.aligned.nObs ?? 0}`}
-                legend={[
-                  { label: symbol, color: t.accentPrimary },
-                  { label: pairsLeg2, color: t.series[3] },
-                  { label: 'Sup-F Break', color: t.neg },
-                ]}
                 noPadding
               >
-                <SyncedChart
-                  option={pane1Option}
-                  height={230}
+                <LightweightChart
+                  series={rebasedSeries}
+                  verticalLines={breakVerticalLines}
+                  height={310}
                   syncGroup={MASTER_SYNC_GROUP}
                   theme={theme}
+                  dataKey={`${symbol}|${pairsLeg2}|${pairsBasis}|rebased`}
                   testId="pairs-rebased-chart"
+                  exportTitle="Aligned Pair Paths"
                 />
               </TerminalPanel>
 
-              <TerminalPanel
-                title={`Spread Z-Score & Signals (${pairsEngine === 'kalman' ? 'Kalman Ex-Ante' : 'Rolling 63d OLS'})`}
-                subtitle={`±Zin ${pairsEntryZ}σ · ±Zout ${pairsExitZ}σ · ±Stop ${pairsStopZ}σ`}
-                legend={[
-                  { label: 'Z-Score', color: t.series[0] },
-                  { label: 'Long Entry', color: t.pos },
-                  { label: 'Short Entry', color: t.neg },
-                  { label: 'Exit', color: t.accentPrimary },
-                ]}
-                noPadding
-              >
-                <SyncedChart
-                  option={pane2Option}
-                  height={220}
-                  syncGroup={MASTER_SYNC_GROUP}
-                  theme={theme}
-                  testId="pairs-zscore-chart"
-                />
-              </TerminalPanel>
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-px bg-[var(--bg-seam)]">
+                <TerminalPanel
+                  title="Spread Z-Score"
+                  subtitle={pairsEngine === 'kalman' ? 'Kalman Ex-Ante' : 'Rolling 63d OLS'}
+                  noPadding
+                >
+                  <LightweightChart
+                    series={zscoreSeries}
+                    height={250}
+                    syncGroup={MASTER_SYNC_GROUP}
+                    theme={theme}
+                    dataKey={`${symbol}|${pairsLeg2}|${pairsBasis}|${pairsEngine}|zscore`}
+                    testId="pairs-zscore-chart"
+                    exportTitle="Spread Z-Score"
+                  />
+                </TerminalPanel>
 
-              <TerminalPanel
-                title="Dynamic Hedge Ratio (Kalman ±1SD vs Rolling 63d OLS)"
-                subtitle="Joseph-form SPD state-space tracking"
-                legend={[
-                  { label: 'Kalman β', color: t.accentPrimary },
-                  { label: 'Rolling OLS', color: t.series[3] },
-                ]}
-                noPadding
-              >
-                <SyncedChart
-                  option={pane3Option}
-                  height={180}
-                  syncGroup={MASTER_SYNC_GROUP}
-                  theme={theme}
-                  testId="pairs-beta-chart"
-                />
-              </TerminalPanel>
+                <TerminalPanel
+                  title="Hedge Ratio (β)"
+                  subtitle="Kalman ±1SD vs 63d OLS"
+                  noPadding
+                >
+                  <LightweightChart
+                    series={betaSeries}
+                    height={250}
+                    syncGroup={MASTER_SYNC_GROUP}
+                    theme={theme}
+                    dataKey={`${symbol}|${pairsLeg2}|${pairsBasis}|beta`}
+                    testId="pairs-beta-chart"
+                    exportTitle="Hedge Ratio Beta"
+                  />
+                </TerminalPanel>
+              </div>
 
               <TerminalPanel
                 title="Stability & Equity Diagnostics"
@@ -925,12 +834,15 @@ export const PairsWorkspace: React.FC<PairsWorkspaceProps> = ({ history, theme }
                 }
                 noPadding
               >
-                <SyncedChart
-                  option={pane4Option}
-                  height={170}
+                <LightweightChart
+                  series={diagSeries}
+                  height={240}
                   syncGroup={MASTER_SYNC_GROUP}
                   theme={theme}
+                  dataKey={`${symbol}|${pairsLeg2}|${pairsBasis}|${pairsEngine}|${diagTab}`}
+                  leftAxisLabel={diagTab === 'equity' ? 'Pos' : undefined}
                   testId="pairs-diag-chart"
+                  exportTitle="Pairs Diagnostics"
                 />
               </TerminalPanel>
             </div>

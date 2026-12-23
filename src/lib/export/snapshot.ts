@@ -250,9 +250,7 @@ export function decodeSnapshotFromSearch(search: string): DecodedSnapshot {
   if (rawReg !== null) {
     out.hasParams = true;
     if (rawReg === 'ALL') out.regimeFilter = 'ALL';
-    else if (rawReg === '0') out.regimeFilter = 0;
-    else if (rawReg === '1') out.regimeFilter = 1;
-    else if (rawReg === '2') out.regimeFilter = 2;
+    else if (/^[0-7]$/.test(rawReg)) out.regimeFilter = Number(rawReg);
     else warnings.push('Invalid regime filter ignored.');
   }
 

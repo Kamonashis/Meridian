@@ -19,6 +19,7 @@ import type {
   WorkspaceId,
 } from '../lib/quant/types';
 import { applyTickToHistory, computeTickFlash } from '../lib/quant/liveTicks';
+import { computeOptionsLevels } from '../lib/quant/options-levels';
 import { CANONICAL_CRISES } from '../lib/quant/stress';
 import { type StrategyLeg } from '../lib/quant/strategy';
 import {
@@ -67,6 +68,12 @@ import {
   fitHarRV,
   yangZhangVol,
 } from '../lib/quant/volatility';
+import {
+  DEFAULT_REGIME_COUNT,
+  clampRegimeCount,
+  computeMarkovTransitionsDynamic,
+  periodsPerYearForInterval,
+} from '../lib/quant/regimes';
 import {
   blackScholesGreeks,
   computeBreedenLitzenbergerRND,
@@ -232,37 +239,16 @@ export const DEFAULT_CREDIT_CONFIG: CreditWorkspaceConfig = {
 };
 
 export interface MarkovTransitionMatrix {
-  counts: [[number, number, number], [number, number, number], [number, number, number]];
-  probs: [[number, number, number], [number, number, number], [number, number, number]];
+  counts: number[][];
+  probs: number[][];
+  numStates: number;
 }
 
-export function computeMarkovTransitions(regimes: (0 | 1 | 2 | null)[]): MarkovTransitionMatrix {
-  const counts: [[number, number, number], [number, number, number], [number, number, number]] = [
-    [0, 0, 0],
-    [0, 0, 0],
-    [0, 0, 0],
-  ];
-  for (let i = 0; i < regimes.length - 1; i++) {
-    const a = regimes[i];
-    const b = regimes[i + 1];
-    if (a !== null && b !== null) {
-      counts[a][b] += 1;
-    }
-  }
-  const probs: [[number, number, number], [number, number, number], [number, number, number]] = [
-    [0, 0, 0],
-    [0, 0, 0],
-    [0, 0, 0],
-  ];
-  for (let r = 0; r < 3; r++) {
-    const rowSum = counts[r][0] + counts[r][1] + counts[r][2];
-    if (rowSum > 0) {
-      probs[r][0] = counts[r][0] / rowSum;
-      probs[r][1] = counts[r][1] / rowSum;
-      probs[r][2] = counts[r][2] / rowSum;
-    }
-  }
-  return { counts, probs };
+export function computeMarkovTransitions(
+  regimes: (number | null)[],
+  numStates = DEFAULT_REGIME_COUNT,
+): MarkovTransitionMatrix {
+  return computeMarkovTransitionsDynamic(regimes, numStates);
 }
 
 export interface EarningsMoveRow {
@@ -389,15 +375,19 @@ export interface DerivedQuantContext {
   garchParams: { omega: number; alpha: number; beta: number; persistence: number; longRunVol: number };
   harRvForecast: number | null;
   harRvFitted: (number | null)[];
+  /** Candle interval & annualization factor used for volatility/regime scaling */
+  interval: Interval;
+  periodsPerYear: number;
+  regimeCount: number;
   /** Regime state aligned to bars (length = dates.length) */
-  barRegimes: (0 | 1 | 2 | null)[];
+  barRegimes: (number | null)[];
   /** Regime state aligned to returns (length = dates.length - 1) */
-  returnRegimes: (0 | 1 | 2 | null)[];
-  regimeCounts: [number, number, number];
+  returnRegimes: (number | null)[];
+  regimeCounts: number[];
   regimeValidTotal: number;
-  regimeMeans: [number, number, number];
-  regimeThresholds: [number, number];
-  latestRegime: 0 | 1 | 2 | null;
+  regimeMeans: number[];
+  regimeThresholds: number[];
+  latestRegime: number | null;
   markovMatrix: MarkovTransitionMatrix;
   /** Rolling 63d OLS vs benchmark aligned to returnDates (length = dates.length - 1) */
   hasBenchmark: boolean;
@@ -416,6 +406,12 @@ export interface DerivedQuantContext {
     zeroGammaFlip: number | null;
     callWall: number | null;
     putWall: number | null;
+    maxPain: number | null;
+    expectedMove: number | null;
+    expectedMovePct: number | null;
+    expectedMoveUpper: number | null;
+    expectedMoveLower: number | null;
+    straddlePrice: number | null;
     distToFlipPct: number | null; // (spot - flip) / flip
     skew25Delta: number | null;
     spot: number;
@@ -478,6 +474,7 @@ export interface QuantStoreState {
   lastTickAt: number | null;
 
   // Global conditioning state
+  regimeCount: number;
   regimeFilter: RegimeFilter;
   seriesBasis: SeriesBasis;
   showOptionsLevelsOnTape: boolean;
@@ -594,6 +591,7 @@ export interface QuantStoreState {
   setLiveStreamStatus: (status: LiveStreamStatus) => void;
   ingestLiveTick: (tick: LiveTick) => void;
 
+  setRegimeCount: (count: number) => void;
   setRegimeFilter: (rf: RegimeFilter) => void;
   setSeriesBasis: (sb: SeriesBasis) => void;
   setShowOptionsLevelsOnTape: (show: boolean) => void;
@@ -701,6 +699,7 @@ export interface QuantStoreState {
     benchmark?: string;
     peers?: string[];
     factorPeers?: string[];
+    regimeCount?: number;
     regimeFilter?: RegimeFilter;
     seriesBasis?: SeriesBasis;
     showOptionsLevelsOnTape?: boolean;
@@ -1326,6 +1325,7 @@ function buildOptionsTelemetry(
   } catch {
     rnd = null;
   }
+  const levels = computeOptionsLevels(options.calls, options.puts, options.spot, T, options.riskFreeRate, options.dividendYield);
   const atmIV = gex.atmIV;
   const vrpVolPts = atmIV > 0 && latestRv21 !== null && latestRv21 > 0 ? (atmIV - latestRv21) * 100 : null;
   const distToFlipPct =
@@ -1340,6 +1340,12 @@ function buildOptionsTelemetry(
     zeroGammaFlip: gex.zeroGammaFlip,
     callWall: gex.callWall,
     putWall: gex.putWall,
+    maxPain: levels.maxPain,
+    expectedMove: levels.expectedMove,
+    expectedMovePct: levels.expectedMovePct,
+    expectedMoveUpper: levels.expectedMoveUpper,
+    expectedMoveLower: levels.expectedMoveLower,
+    straddlePrice: levels.straddlePrice,
     distToFlipPct,
     skew25Delta: gex.skew25Delta,
     spot: options.spot,
@@ -1356,9 +1362,13 @@ function computeQuantContext(
   fundamentals: FundamentalsResponse | null,
   priceMode: PriceMode,
   benchmarkSymbol: string,
+  regimeCount: number = DEFAULT_REGIME_COUNT,
 ): DerivedQuantContext | null {
   if (!history || history.bars.length < 10) return null;
   return measureQuant('quantContext (RV/GARCH/HAR/Regimes/OLS)', () => {
+  const kStates = clampRegimeCount(regimeCount);
+  const interval = history.meta.interval;
+  const periodsPerYear = periodsPerYearForInterval(interval);
 
   const bars = history.bars;
   const dates = bars.map((b) => b.time);
@@ -1366,22 +1376,22 @@ function computeQuantContext(
   const rawReturns = computeLogReturns(closes);
   const returnDates = dates.slice(1);
 
-  const c2c21 = closeToCloseVol(closes, 21);
-  const yz21 = yangZhangVol(bars, 21);
+  const c2c21 = closeToCloseVol(closes, 21, periodsPerYear);
+  const yz21 = yangZhangVol(bars, 21, periodsPerYear);
   const rv21 = yz21.map((v, i) => (v !== null && Number.isFinite(v) && v > 0 ? v : c2c21[i]));
 
-  const ewma = computeEWMA(rawReturns, 0.94, false);
-  const garch = fitGarch11(rawReturns);
-  const garchCondVar = garch.series.map((v) => (v !== null ? (v * v) / 252 : null));
-  const har = fitHarRV(bars);
+  const ewma = computeEWMA(rawReturns, 0.94, false, periodsPerYear);
+  const garch = fitGarch11(rawReturns, periodsPerYear);
+  const garchCondVar = garch.series.map((v) => (v !== null ? (v * v) / periodsPerYear : null));
+  const har = fitHarRV(bars, periodsPerYear);
 
-  const regimeRes = classifyVolatilityRegimes(rv21);
+  const regimeRes = classifyVolatilityRegimes(rv21, kStates);
   const barRegimes = regimeRes.regimes;
   const returnRegimes = barRegimes.slice(1);
-  const regimeValidTotal = regimeRes.counts[0] + regimeRes.counts[1] + regimeRes.counts[2];
-  const markovMatrix = computeMarkovTransitions(barRegimes);
+  const regimeValidTotal = regimeRes.counts.reduce((sum, c) => sum + c, 0);
+  const markovMatrix = computeMarkovTransitions(barRegimes, kStates);
 
-  let latestRegime: 0 | 1 | 2 | null = null;
+  let latestRegime: number | null = null;
   for (let i = barRegimes.length - 1; i >= 0; i--) {
     if (barRegimes[i] !== null) {
       latestRegime = barRegimes[i];
@@ -1435,7 +1445,7 @@ function computeQuantContext(
       const roll = computeRollingBetaAlpha(rawReturns, benchReturns, 63);
       for (let i = 0; i < returnDates.length; i++) {
         const aAnn = roll.alphaAnnualized[i];
-        const a = aAnn !== null ? aAnn / 252 : null;
+        const a = aAnn !== null ? aAnn / periodsPerYear : null;
         const b = roll.beta[i];
         const r2 = roll.rSquared[i];
         rollingAlpha[i] = a;
@@ -1461,7 +1471,7 @@ function computeQuantContext(
   const dividendDates = (history.dividends ?? []).map((d) => d.date);
   const earningsCalibration = computeEarningsMoveCalibration(history, fundamentals, optionsTelemetry);
 
-  const cacheKey = `${history.meta.symbol}:${history.meta.interval}:${history.meta.range}:${benchmarkSymbol}:${priceMode}`;
+  const cacheKey = `${history.meta.symbol}:${history.meta.interval}:${history.meta.range}:${benchmarkSymbol}:${priceMode}:k${kStates}`;
 
   return {
     cacheKey,
@@ -1483,6 +1493,9 @@ function computeQuantContext(
     },
     harRvForecast: har.forecastNextDay,
     harRvFitted: har.fittedVol,
+    interval,
+    periodsPerYear,
+    regimeCount: kStates,
     barRegimes,
     returnRegimes,
     regimeCounts: regimeRes.counts,
@@ -1600,6 +1613,7 @@ export function createQuantStore() {
     liveTickCount: 0,
     lastTickAt: null,
 
+    regimeCount: clampRegimeCount(Number(readStored('mq_regime_count', String(DEFAULT_REGIME_COUNT)))),
     regimeFilter: 'ALL',
     seriesBasis: 'RAW',
     showOptionsLevelsOnTape: true,
@@ -1751,6 +1765,7 @@ export function createQuantStore() {
           s.fundamentals,
           priceMode,
           s.benchmark,
+          s.regimeCount,
         ),
       });
     },
@@ -1767,6 +1782,7 @@ export function createQuantStore() {
           s.fundamentals,
           s.priceMode,
           benchmark,
+          s.regimeCount,
         ),
       });
     },
@@ -1787,6 +1803,7 @@ export function createQuantStore() {
             s.fundamentals,
             s.priceMode,
             s.benchmark,
+            s.regimeCount,
           )
         : null;
       set({ history, historyLoading, historyError, zoomWindow, quantContext });
@@ -1803,6 +1820,7 @@ export function createQuantStore() {
           s.fundamentals,
           s.priceMode,
           s.benchmark,
+          s.regimeCount,
         ),
       });
     },
@@ -2095,6 +2113,31 @@ export function createQuantStore() {
       });
     },
 
+    setRegimeCount: (rawCount) => {
+      const nextCount = clampRegimeCount(rawCount);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('mq_regime_count', String(nextCount));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      const s = get();
+      const nextFilter =
+        s.regimeFilter !== 'ALL' && s.regimeFilter >= nextCount ? 'ALL' : s.regimeFilter;
+      const quantContext = s.history
+        ? computeQuantContext(
+            s.history,
+            s.benchmarkHistory,
+            s.options,
+            s.fundamentals,
+            s.priceMode,
+            s.benchmark,
+            nextCount,
+          )
+        : null;
+      set({ regimeCount: nextCount, regimeFilter: nextFilter, quantContext });
+    },
     setRegimeFilter: (regimeFilter) => set({ regimeFilter }),
     setSeriesBasis: (seriesBasis) => set({ seriesBasis }),
     setShowOptionsLevelsOnTape: (showOptionsLevelsOnTape) => set({ showOptionsLevelsOnTape }),
@@ -2830,7 +2873,24 @@ export function createQuantStore() {
       if (patch.creditConfig) {
         next.creditConfig = { ...cur.creditConfig, ...patch.creditConfig };
       }
-      if (patch.regimeFilter !== undefined) next.regimeFilter = patch.regimeFilter;
+      if (patch.regimeCount !== undefined) {
+        const k = clampRegimeCount(patch.regimeCount);
+        next.regimeCount = k;
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem('mq_regime_count', String(k));
+          } catch {
+            // Ignore
+          }
+        }
+      }
+      if (patch.regimeFilter !== undefined) {
+        const targetK = next.regimeCount ?? cur.regimeCount;
+        next.regimeFilter =
+          patch.regimeFilter === 'ALL' || (patch.regimeFilter >= 0 && patch.regimeFilter < targetK)
+            ? patch.regimeFilter
+            : 'ALL';
+      }
       if (patch.seriesBasis) next.seriesBasis = patch.seriesBasis;
       if (patch.showOptionsLevelsOnTape !== undefined) next.showOptionsLevelsOnTape = patch.showOptionsLevelsOnTape;
       if (patch.activeCrisisId) next.activeCrisisId = patch.activeCrisisId;

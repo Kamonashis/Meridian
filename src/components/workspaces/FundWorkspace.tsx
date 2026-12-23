@@ -1,7 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import type { EChartsCoreOption } from 'echarts';
 import { EquationItem, FundamentalsResponse, HistoryResponse, ThemeMode } from '../../lib/quant/types';
+import { LineStyle, type Time } from 'lightweight-charts';
 import { SyncedChart } from '../charts/SyncedChart';
+import { LightweightChart, type LightweightSeriesDef } from '../charts/LightweightChart';
+import { parseBarTime, toLinePoints } from '../charts/lightweightAdapter';
 import { KpiStrip, Panel, ToggleChip } from '../terminal/Panel';
 import { EquationDrawer } from '../terminal/EquationDrawer';
 import { DataBadge } from '../terminal/DataBadge';
@@ -13,7 +16,6 @@ import {
   TERMINAL_MONO_STACK,
   TERMINAL_TOKENS,
   buildTerminalTooltip,
-  getMinimalDataZoom,
   getRightYAxisDefaults,
   getTerminalXAxisDefaults,
 } from '../../lib/charts/terminal-theme';
@@ -38,7 +40,6 @@ export const FundWorkspace: React.FC<FundWorkspaceProps> = ({
   const t = TERMINAL_TOKENS[theme];
   const xDefaults = useMemo(() => getTerminalXAxisDefaults(theme), [theme]);
   const yRight = useMemo(() => getRightYAxisDefaults(theme, 'right'), [theme]);
-  const yLeft = useMemo(() => getRightYAxisDefaults(theme, 'left'), [theme]);
 
   const pitData = useMemo(() => {
     const bars = history.bars;
@@ -119,48 +120,34 @@ export const FundWorkspace: React.FC<FundWorkspaceProps> = ({
     debtEq: { label: 'Debt / Equity', suffix: '×' },
   };
 
-  const overlayOption = useMemo<EChartsCoreOption>(() => ({
-    animation: false,
-    legend: { top: 2, left: 10, right: 54, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
-    tooltip: {
-      trigger: 'axis',
-      confine: true,
-      backgroundColor: 'transparent',
-      borderWidth: 0,
-      padding: 0,
-      extraCssText: 'box-shadow:none;',
-      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? fmtNum(val, 2) : '—')),
-    },
-    grid: { left: 52, right: 54, top: 28, bottom: 44 },
-    xAxis: { type: 'category', data: pitData.dates, ...xDefaults },
-    yAxis: [
-      { type: 'value', scale: true, name: 'Price', nameTextStyle: { color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft },
+  const overlaySeries = useMemo<LightweightSeriesDef[]>(() => {
+    const times: Time[] = pitData.dates.map((d) => parseBarTime(d) ?? (d as Time));
+    const suffix = metricMeta[metric].suffix;
+    return [
       {
-        type: 'value',
-        scale: true,
-        name: metricMeta[metric].suffix,
-        nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK },
-        ...yRight,
-        splitLine: { show: false },
+        id: 'price',
+        label: history.meta.symbol,
+        kind: 'line',
+        priceScaleId: 'left',
+        data: toLinePoints(times, pitData.closes),
+        color: t.accentPrimary,
+        lineWidth: 2,
+        valueFormatter: (v) => fmtNum(v, 2),
       },
-    ],
-    dataZoom: [
-      { type: 'inside', start: 0, end: 100 },
-      getMinimalDataZoom(theme, 0),
-    ],
-    series: [
-      { name: history.meta.symbol, type: 'line', yAxisIndex: 0, data: pitData.closes, showSymbol: false, lineStyle: { color: t.accentPrimary, width: 1.5 } },
       {
-        name: metricMeta[metric].label,
-        type: 'line',
-        step: 'end',
-        yAxisIndex: 1,
-        data: pitData.stepped,
-        showSymbol: false,
-        lineStyle: { color: t.series[3], width: 1.6 },
+        id: 'multiple',
+        label: metricMeta[metric].label,
+        kind: 'line',
+        priceScaleId: 'right',
+        data: toLinePoints(times, pitData.stepped),
+        color: t.series[3],
+        lineWidth: 2,
+        lineStyle: LineStyle.Solid,
+        priceFormat: { type: 'custom', formatter: (v: number) => `${v.toFixed(1)}${suffix}`, minMove: 0.01 },
+        valueFormatter: (v) => `${fmtNum(v, 2)}${suffix}`,
       },
-    ],
-  }), [pitData, metric, history.meta.symbol, t, xDefaults, yLeft, yRight, theme]);
+    ];
+  }, [pitData, metric, history.meta.symbol, t]);
 
   const earnOption = useMemo<EChartsCoreOption>(() => ({
     animation: false,
@@ -245,7 +232,17 @@ export const FundWorkspace: React.FC<FundWorkspaceProps> = ({
             </>
           }
         >
-          <SyncedChart option={overlayOption} height={260} syncGroup="master-sync" testId="fund-overlay-chart" />
+          <LightweightChart
+            series={overlaySeries}
+            height={360}
+            theme={theme}
+            syncGroup="master-sync"
+            dataKey={`${history.meta.symbol}|${history.meta.range}|fund-${metric}`}
+            leftAxisLabel="Price"
+            rightAxisLabel={metricMeta[metric].suffix}
+            testId="fund-overlay-chart"
+            exportTitle="PIT Valuation Multiple Overlay"
+          />
           <EquationDrawer equations={equations} />
         </Panel>
 
@@ -256,7 +253,7 @@ export const FundWorkspace: React.FC<FundWorkspaceProps> = ({
             className="xl:col-span-5"
             noPad
           >
-            <SyncedChart option={earnOption} height={215} testId="fund-earnings-chart" />
+            <SyncedChart option={earnOption} height={250} testId="fund-earnings-chart" />
           </Panel>
           <Panel
             title="Post-Earnings Reaction Table"

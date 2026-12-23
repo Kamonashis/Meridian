@@ -568,14 +568,14 @@ export const CreditWorkspace: React.FC<CreditWorkspaceProps> = ({ creditData, lo
               title="Nelson-Siegel Spot & Instantaneous Forward Curve"
               subtitle={summary.nsToday ? `β0=${(summary.nsToday.beta0 * 100).toFixed(2)}% β1=${(summary.nsToday.beta1 * 100).toFixed(2)}% β2=${(summary.nsToday.beta2 * 100).toFixed(2)}%` : 'Insufficient tenors'}
             >
-              <SyncedChart option={curveOption} height={240} syncGroup={false} theme={theme} />
+              <SyncedChart option={curveOption} height={300} syncGroup={false} theme={theme} />
             </TerminalPanel>
 
             <TerminalPanel
               title={`10Y-3M Slope & Inversion vs ${symbol}`}
               subtitle="Red bands mark curve inversion (< 0 bps)"
             >
-              <SyncedChart option={slopeOption} height={240} syncGroup={MASTER_SYNC_GROUP} theme={theme} />
+              <SyncedChart option={slopeOption} height={300} syncGroup={MASTER_SYNC_GROUP} theme={theme} />
             </TerminalPanel>
           </div>
 
@@ -594,7 +594,7 @@ export const CreditWorkspace: React.FC<CreditWorkspaceProps> = ({ creditData, lo
                 />
               }
             >
-              <SyncedChart option={spreadOption} height={230} syncGroup={MASTER_SYNC_GROUP} theme={theme} />
+              <SyncedChart option={spreadOption} height={270} syncGroup={MASTER_SYNC_GROUP} theme={theme} />
             </TerminalPanel>
 
             <TerminalPanel
@@ -611,9 +611,9 @@ export const CreditWorkspace: React.FC<CreditWorkspaceProps> = ({ creditData, lo
               }
             >
               {summary.series.some((p) => p.rollingDd !== null) ? (
-                <SyncedChart option={mertonSeriesOption} height={230} syncGroup={MASTER_SYNC_GROUP} theme={theme} />
+                <SyncedChart option={mertonSeriesOption} height={270} syncGroup={MASTER_SYNC_GROUP} theme={theme} />
               ) : (
-                <div className="h-[230px] flex items-center justify-center font-mono text-[11px] text-[var(--text-muted)]">
+                <div className="h-[270px] flex items-center justify-center font-mono text-[11px] text-[var(--text-muted)]">
                   No historical debt barrier active. Enable Merton Sandbox to model structural solvency.
                 </div>
               )}

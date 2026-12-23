@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import type { EChartsCoreOption } from 'echarts';
 import { EquationItem, HistoryResponse, PriceMode, ThemeMode } from '../../lib/quant/types';
 import { computeLogReturns, selectPriceSeries } from '../../lib/quant/stats';
+import { formatRegimeLabel } from '../../lib/quant/regimes';
 import {
   computeOmegaCurve,
   runDualUnitRootMatrix,
@@ -252,7 +253,7 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
       <div className="flex flex-col gap-px bg-[var(--bg-seam)] border-t border-[var(--bg-seam)]">
         <Panel
           title="Out-of-Sample Rolling VaR Backtest Scorecard"
-          subtitle={`Basis: ${model.basisLabel} · Regime: ${regimeFilter === 'ALL' ? 'ALL' : regimeFilter === 0 ? 'LOW VOL' : regimeFilter === 1 ? 'NORMAL' : 'STRESS'} · Click any model row to focus breach timeline`}
+          subtitle={`Basis: ${model.basisLabel} · Regime: ${formatRegimeLabel(regimeFilter)} · Click any model row to focus breach timeline`}
           noPad
           actions={
             <>
@@ -342,14 +343,14 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
             </div>
           }
         >
-          <SyncedChart option={timelineOption} height={245} syncGroup="master-sync" testId="val-timeline-chart" />
+          <SyncedChart option={timelineOption} height={340} syncGroup="master-sync" testId="val-timeline-chart" />
         </Panel>
 
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
           <Panel
             title="Volatility Forecast Horserace (OOS)"
             subtitle="QLIKE, MSE & Mincer-Zarnowitz calibration"
-            className="xl:col-span-6"
+            className="xl:col-span-7"
             noPad
           >
             <div className="overflow-x-auto">
@@ -410,7 +411,7 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
           <Panel
             title="Dual Unit-Root Matrix (ADF + KPSS)"
             subtitle="Joint stationarity verdict across log price, returns & GARCH vol"
-            className="xl:col-span-6"
+            className="xl:col-span-5"
             noPad
           >
             <div className="overflow-x-auto">
@@ -447,7 +448,7 @@ export const ValWorkspace: React.FC<ValWorkspaceProps> = ({ history, theme, pric
               <div className="h-7 px-3 flex items-center bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[10px] font-mono uppercase tracking-[0.06em] text-[var(--text-muted)]">
                 Empirical Omega Ratio Curve Ω(τ)
               </div>
-              <SyncedChart option={omegaOption} height={180} testId="val-omega-chart" />
+              <SyncedChart option={omegaOption} height={260} testId="val-omega-chart" />
             </div>
           </Panel>
         </div>

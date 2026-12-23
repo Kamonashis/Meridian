@@ -501,7 +501,8 @@ function fitGarch11(returns, periodsPerYear = ANN) {
     converged: simplex[0].f < 1e10
   };
 }
-function classifyVolatilityRegimes(volSeries) {
+function classifyVolatilityRegimes(volSeries, numStates = 4) {
+  const kCount = Math.max(2, Math.min(8, Math.round(Number.isFinite(numStates) ? numStates : 4)));
   const validIdx = [];
   const logVols = [];
   for (let i = 0; i < volSeries.length; i++) {
@@ -512,44 +513,53 @@ function classifyVolatilityRegimes(volSeries) {
     }
   }
   const regimes = new Array(volSeries.length).fill(null);
-  if (logVols.length < 20) {
+  if (logVols.length < Math.max(20, kCount * 4)) {
+    const fallbackMeans = Array.from({ length: kCount }, (_, s) => 0.12 + 0.34 * s / Math.max(1, kCount - 1));
+    const fallbackThresholds = Array.from(
+      { length: kCount - 1 },
+      (_, s) => Math.sqrt(fallbackMeans[s] * fallbackMeans[s + 1])
+    );
     return {
       regimes,
-      means: [0.15, 0.25, 0.4],
-      stds: [0.05, 0.05, 0.1],
-      weights: [0.33, 0.34, 0.33],
-      thresholds: [0.2, 0.32],
-      counts: [0, 0, 0]
+      means: fallbackMeans,
+      stds: new Array(kCount).fill(0.06),
+      weights: new Array(kCount).fill(1 / kCount),
+      thresholds: fallbackThresholds,
+      counts: new Array(kCount).fill(0),
+      numStates: kCount
     };
   }
   const sorted = [...logVols].sort((a, b) => a - b);
-  let mu = [quantile(sorted, 0.2), quantile(sorted, 0.5), quantile(sorted, 0.85)];
+  const mu = Array.from({ length: kCount }, (_, k) => quantile(sorted, (k + 0.5) / kCount));
+  const logMean = mean(logVols);
   const globalStd = Math.max(
-    Math.sqrt(clampVariance(logVols.reduce((s, x) => s + Math.pow(x - mean(logVols), 2), 0) / logVols.length)),
+    Math.sqrt(clampVariance(logVols.reduce((s, x) => s + Math.pow(x - logMean, 2), 0) / logVols.length)),
     0.05
   );
-  let sig = [globalStd * 0.5, globalStd * 0.5, globalStd * 0.7];
-  let w = [0.3, 0.45, 0.25];
+  const sig = Array.from(
+    { length: kCount },
+    (_, k) => globalStd * (k === 0 || k === kCount - 1 ? 0.65 : 0.45)
+  );
+  const w = new Array(kCount).fill(1 / kCount);
   const m = logVols.length;
-  const resp = Array.from({ length: m }, () => [0, 0, 0]);
-  for (let iter = 0; iter < 25; iter++) {
+  const resp = Array.from({ length: m }, () => new Array(kCount).fill(0));
+  for (let iter = 0; iter < 30; iter++) {
     for (let i = 0; i < m; i++) {
       let sum = 0;
-      for (let k = 0; k < 3; k++) {
-        const z = (logVols[i] - mu[k]) / Math.max(sig[k], 0.02);
-        const p = w[k] * Math.exp(-0.5 * z * z) / Math.max(sig[k], 0.02);
+      for (let k = 0; k < kCount; k++) {
+        const sSafe = Math.max(sig[k], 0.02);
+        const z = (logVols[i] - mu[k]) / sSafe;
+        const p = w[k] * Math.exp(-0.5 * z * z) / sSafe;
         resp[i][k] = p;
         sum += p;
       }
       if (sum < EPS2) {
-        resp[i] = [1 / 3, 1 / 3, 1 / 3];
+        for (let k = 0; k < kCount; k++) resp[i][k] = 1 / kCount;
       } else {
-        resp[i][0] /= sum;
-        resp[i][1] /= sum;
-        resp[i][2] /= sum;
+        for (let k = 0; k < kCount; k++) resp[i][k] /= sum;
       }
     }
-    for (let k = 0; k < 3; k++) {
+    for (let k = 0; k < kCount; k++) {
       let nk = 0;
       let sumX = 0;
       for (let i = 0; i < m; i++) {
@@ -566,12 +576,12 @@ function classifyVolatilityRegimes(volSeries) {
       sig[k] = Math.max(0.04, Math.sqrt(sumV / nk));
     }
   }
-  const order = [0, 1, 2].sort((a, b) => mu[a] - mu[b]);
-  const counts = [0, 0, 0];
+  const order = Array.from({ length: kCount }, (_, k) => k).sort((a, b) => mu[a] - mu[b]);
+  const counts = new Array(kCount).fill(0);
   for (let i = 0; i < m; i++) {
     let bestState = 0;
     let bestR = -1;
-    for (let s = 0; s < 3; s++) {
+    for (let s = 0; s < kCount; s++) {
       const k = order[s];
       if (resp[i][k] > bestR) {
         bestR = resp[i][k];
@@ -581,16 +591,18 @@ function classifyVolatilityRegimes(volSeries) {
     regimes[validIdx[i]] = bestState;
     counts[bestState]++;
   }
-  const sMu = [Math.exp(mu[order[0]]), Math.exp(mu[order[1]]), Math.exp(mu[order[2]])];
-  const sSig = [sig[order[0]], sig[order[1]], sig[order[2]]];
-  const sW = [w[order[0]], w[order[1]], w[order[2]]];
+  const sMu = order.map((k) => Math.exp(mu[k]));
+  const sSig = order.map((k) => sig[k]);
+  const sW = order.map((k) => w[k]);
+  const thresholds = Array.from({ length: kCount - 1 }, (_, s) => Math.sqrt(sMu[s] * sMu[s + 1]));
   return {
     regimes,
     means: sMu,
     stds: sSig,
     weights: sW,
-    thresholds: [Math.sqrt(sMu[0] * sMu[1]), Math.sqrt(sMu[1] * sMu[2])],
-    counts
+    thresholds,
+    counts,
+    numStates: kCount
   };
 }
 
@@ -1084,7 +1096,7 @@ function buildTickerSignalSnapshot(input) {
   const rv63Series = closeToCloseVol(effectiveCloses, 63);
   const rv21 = rv21Series[lastIdx] ?? null;
   const rv63 = rv63Series[lastIdx] ?? null;
-  const regimeRes = classifyVolatilityRegimes(rv21Series);
+  const regimeRes = classifyVolatilityRegimes(rv21Series, 3);
   const currentRegime = regimeRes.regimes[lastIdx] ?? null;
   const prevRegime = lastIdx >= 1 ? regimeRes.regimes[lastIdx - 1] ?? null : null;
   const regimeFlipped = currentRegime !== null && prevRegime !== null && currentRegime !== prevRegime;
@@ -1654,15 +1666,28 @@ async function fetchOptions(symbol, requestedExp) {
       };
       const extraTargets = [];
       if (expDates.length > 1) {
-        const indices = /* @__PURE__ */ new Set();
-        const desired = Math.min(5, expDates.length - 1);
-        for (let i = 1; i <= desired; i++) {
-          const idx = Math.min(expDates.length - 1, Math.round(i * (expDates.length - 1) / (desired + 0.5)));
-          indices.add(idx);
+        const others = expDates.filter((e) => e !== selExp);
+        const maxExtra = Math.min(11, others.length);
+        const picked = /* @__PURE__ */ new Set();
+        if (others.length <= maxExtra) {
+          for (let i = 0; i < others.length; i++) picked.add(i);
+        } else {
+          const frontCount = Math.min(5, Math.ceil(maxExtra * 0.45));
+          for (let i = 0; i < frontCount; i++) picked.add(i);
+          const remainingSlots = maxExtra - picked.size;
+          const tailStart = frontCount;
+          const tailSpan = others.length - 1 - tailStart;
+          for (let i = 1; i <= remainingSlots && tailSpan >= 0; i++) {
+            const frac = Math.pow(i / remainingSlots, 1.25);
+            const idx = Math.min(others.length - 1, tailStart + Math.round(frac * tailSpan));
+            picked.add(idx);
+          }
+          for (let i = 0; i < others.length && picked.size < maxExtra; i++) {
+            picked.add(i);
+          }
         }
-        for (const idx of indices) {
-          const e = expDates[idx];
-          if (e !== selExp && !extraTargets.includes(e)) extraTargets.push(e);
+        for (const idx of Array.from(picked).sort((a, b) => a - b)) {
+          extraTargets.push(others[idx]);
         }
       }
       await Promise.allSettled(
@@ -3081,7 +3106,7 @@ async function fetchUniverseScanChunk(params) {
       const rv63Series = closeToCloseVol(closes, 63);
       const rv21 = rv21Series[rv21Series.length - 1] ?? null;
       const rv63 = rv63Series[rv63Series.length - 1] ?? null;
-      const regRes = classifyVolatilityRegimes(rv21Series);
+      const regRes = classifyVolatilityRegimes(rv21Series, 3);
       const regime = regRes.regimes[regRes.regimes.length - 1] ?? null;
       const prevRegime = regRes.regimes.length >= 2 ? regRes.regimes[regRes.regimes.length - 2] ?? null : null;
       const regimeFlipped = regime !== null && prevRegime !== null && regime !== prevRegime;
@@ -3312,6 +3337,12 @@ async function fetchBlotterMtm(requests) {
 // src/server/copilotService.ts
 import { GoogleGenAI } from "@google/genai";
 var DEFAULT_GEMINI_MODEL = "gemini-helium";
+var GEMINI_MODELS = [
+  { id: "gemini-helium", label: "Gemini Helium (Fast \xB7 Default)" },
+  { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite" }
+];
+var ALLOWED_GEMINI_MODEL_IDS = new Set(GEMINI_MODELS.map((m) => m.id));
 var DEPRECATED_GEMINI_RE = /^(gemini-1\.5|gemini-2\.0|gemini-pro$|gemini-1\.0)/i;
 var SAFE_MODEL_RE = /^[a-zA-Z0-9._\-:/]{1,96}$/;
 var SYSTEM_PROMPT = [
@@ -3322,57 +3353,6 @@ var SYSTEM_PROMPT = [
   "Focus on risk-adjusted framing: volatility regime, tail risk (EVT/GPD VaR & ES), dealer gamma positioning (\u03B3-flip, walls, VRP), factor beta/R\xB2, and asymmetric payoff structure.",
   "Keep responses tight, scannable, and free of filler."
 ].join("\n");
-function isPrivateOrMetadataHost(hostname) {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (h === "metadata.google.internal" || h === "metadata" || h === "0.0.0.0" || h === "::" || h === "::1") {
-    return true;
-  }
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (!m) return false;
-  const [a, b] = [Number(m[1]), Number(m[2])];
-  if (a === 169 && b === 254) return true;
-  if (a === 10) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 0) return true;
-  return false;
-}
-function validateOpenAIBaseUrl(raw) {
-  const trimmed = raw.trim().replace(/\/+$/, "");
-  if (!trimmed) {
-    return { ok: false, reason: "OpenAI-compatible Base URL is empty." };
-  }
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return { ok: false, reason: "Invalid Base URL format." };
-  }
-  if (parsed.username || parsed.password) {
-    return { ok: false, reason: "URL credentials are not allowed." };
-  }
-  const host = parsed.hostname.toLowerCase();
-  const isLocalDev = host === "localhost" || host === "127.0.0.1";
-  const isTailscale = host.endsWith(".ts.net");
-  if (parsed.protocol === "http:") {
-    if (!isLocalDev && !isTailscale) {
-      return {
-        ok: false,
-        reason: "Plain HTTP is only permitted for localhost, 127.0.0.1, or *.ts.net endpoints. Use HTTPS for remote hosts."
-      };
-    }
-  } else if (parsed.protocol === "https:") {
-    if (isPrivateOrMetadataHost(host)) {
-      return {
-        ok: false,
-        reason: "Private network and cloud metadata endpoints are blocked."
-      };
-    }
-  } else {
-    return { ok: false, reason: "Only https:// or local http:// endpoints are allowed." };
-  }
-  return { ok: true, url: parsed.toString().replace(/\/+$/, "") };
-}
 function buildConversationPrompt(messages, contextJson) {
   const cleaned = messages.filter((m) => (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim().length > 0).slice(-16);
   const lines = [];
@@ -3395,44 +3375,51 @@ function resolveGeminiModel(requested) {
   if (!SAFE_MODEL_RE.test(raw) || DEPRECATED_GEMINI_RE.test(raw)) {
     return DEFAULT_GEMINI_MODEL;
   }
-  return raw;
+  if (ALLOWED_GEMINI_MODEL_IDS.has(raw)) {
+    return raw;
+  }
+  return DEFAULT_GEMINI_MODEL;
 }
 function getCopilotServerStatus() {
   const hasGeminiKey = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
-  const hasOpenAiKey = Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim().length > 0);
-  const defaultOpenAiBaseUrl = (process.env.OPENAI_BASE_URL ?? "").trim();
-  const defaultOpenAiModel = (process.env.OPENAI_MODEL ?? "").trim();
   return {
     geminiConfigured: hasGeminiKey,
-    openaiConfigured: hasOpenAiKey || Boolean(defaultOpenAiBaseUrl),
     defaultGeminiModel: DEFAULT_GEMINI_MODEL,
-    defaultOpenAiBaseUrl,
-    defaultOpenAiModel
+    availableModels: GEMINI_MODELS
   };
 }
+function formatGeminiErrorMessage(err) {
+  const raw = err instanceof Error ? err.message : "Gemini inference request failed.";
+  if (/API_KEY_INVALID|403|permission denied|unauthenticated|401/i.test(raw)) {
+    return "Gemini API key was rejected. Check GEMINI_API_KEY in Settings > Secrets and try again.";
+  }
+  if (/429|quota|rate limit|resource_exhausted/i.test(raw)) {
+    return "Gemini API rate limit or quota reached. Please wait a moment and try again.";
+  }
+  return raw;
+}
 async function streamCopilotChat(req, write) {
-  const provider = req.provider === "openai-compatible" ? "openai-compatible" : "gemini";
   const messages = Array.isArray(req.messages) ? req.messages : [];
   if (messages.length === 0 || !messages.some((m) => m.role === "user" && m.content?.trim())) {
     write({ error: "Provide at least one non-empty user message." });
     return;
   }
-  if (provider === "gemini") {
-    const apiKey2 = (process.env.GEMINI_API_KEY ?? "").trim();
-    if (!apiKey2) {
-      write({
-        error: "GEMINI_API_KEY is not configured in the server environment. Add it via Secrets / environment variables."
-      });
-      return;
-    }
-    const model2 = resolveGeminiModel(req.model);
-    const input = buildConversationPrompt(messages, req.contextJson);
-    const ai = new GoogleGenAI({
-      apiKey: apiKey2,
-      httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+  const apiKey = (process.env.GEMINI_API_KEY ?? "").trim();
+  if (!apiKey) {
+    write({
+      error: "GEMINI_API_KEY is not configured in the server environment. Add it via Settings > Secrets."
     });
+    return;
+  }
+  const model = resolveGeminiModel(req.model);
+  const input = buildConversationPrompt(messages, req.contextJson);
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+  });
+  try {
     const stream = await ai.interactions.create({
-      model: model2,
+      model,
       input,
       system_instruction: SYSTEM_PROMPT,
       stream: true,
@@ -3446,96 +3433,12 @@ async function streamCopilotChat(req, write) {
       }
     }
     if (!req.signal?.aborted) {
-      write({ done: true, provider: "gemini", model: model2 });
+      write({ done: true, model });
     }
-    return;
-  }
-  const rawBaseUrl = req.baseUrl?.trim() || process.env.OPENAI_BASE_URL?.trim() || "";
-  const validation = validateOpenAIBaseUrl(rawBaseUrl);
-  if (!validation.ok || !validation.url) {
-    write({ error: validation.reason || "Invalid OpenAI-compatible Base URL." });
-    return;
-  }
-  const baseUrl = validation.url;
-  const endpoint = baseUrl.endsWith("/chat/completions") ? baseUrl : baseUrl.endsWith("/v1") ? `${baseUrl}/chat/completions` : `${baseUrl}/v1/chat/completions`;
-  const model = req.model?.trim() || process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini";
-  if (!SAFE_MODEL_RE.test(model)) {
-    write({ error: "Invalid model identifier." });
-    return;
-  }
-  const apiKey = (process.env.OPENAI_API_KEY ?? "").trim();
-  const headers = {
-    "Content-Type": "application/json"
-  };
-  if (apiKey) {
-    headers.Authorization = `Bearer ${apiKey}`;
-  }
-  const sysContent = req.contextJson?.trim() ? `${SYSTEM_PROMPT}
-
-LIVE_TELEMETRY_JSON:
-\`\`\`json
-${req.contextJson.slice(0, 12500)}
-\`\`\`` : SYSTEM_PROMPT;
-  const temp = typeof req.temperature === "number" && Number.isFinite(req.temperature) ? Math.max(0, Math.min(2, req.temperature)) : 0.2;
-  const upstream = await fetch(endpoint, {
-    method: "POST",
-    headers,
-    signal: req.signal,
-    body: JSON.stringify({
-      model,
-      stream: true,
-      temperature: temp,
-      messages: [
-        { role: "system", content: sysContent },
-        ...messages.slice(-16).map((m) => ({
-          role: m.role === "assistant" ? "assistant" : "user",
-          content: String(m.content ?? "").slice(0, 6e3)
-        }))
-      ]
-    })
-  });
-  if (!upstream.ok || !upstream.body) {
-    const errText = await upstream.text().catch(() => "");
-    write({
-      error: `Upstream endpoint returned HTTP ${upstream.status}${errText ? `: ${errText.slice(0, 200)}` : ""}`
-    });
-    return;
-  }
-  const reader = upstream.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  while (true) {
-    if (req.signal?.aborted) {
-      await reader.cancel().catch(() => {
-      });
-      break;
+  } catch (err) {
+    if (!req.signal?.aborted) {
+      write({ error: formatGeminiErrorMessage(err) });
     }
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line.startsWith("data:")) continue;
-      const dataStr = line.slice(5).trim();
-      if (!dataStr) continue;
-      if (dataStr === "[DONE]") {
-        write({ done: true, provider: "openai-compatible", model });
-        return;
-      }
-      try {
-        const parsed = JSON.parse(dataStr);
-        const delta = parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.text;
-        if (typeof delta === "string" && delta.length > 0) {
-          write({ delta });
-        }
-      } catch {
-      }
-    }
-  }
-  if (!req.signal?.aborted) {
-    write({ done: true, provider: "openai-compatible", model });
   }
 }
 
@@ -3993,10 +3896,7 @@ async function startServer() {
   });
   app.post("/api/copilot/chat", async (req, res) => {
     const body = req.body && typeof req.body === "object" ? req.body : {};
-    const provider = body.provider === "openai-compatible" ? "openai-compatible" : "gemini";
     const model = typeof body.model === "string" ? body.model : void 0;
-    const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl : void 0;
-    const temperature = typeof body.temperature === "number" ? body.temperature : void 0;
     const contextJson = typeof body.contextJson === "string" ? body.contextJson.slice(0, 14e3) : void 0;
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
     const messages = rawMessages.filter((m) => {
@@ -4024,10 +3924,7 @@ async function startServer() {
     try {
       await streamCopilotChat(
         {
-          provider,
           model,
-          baseUrl,
-          temperature,
           messages,
           contextJson,
           signal: controller.signal
@@ -4036,8 +3933,7 @@ async function startServer() {
       );
     } catch (err) {
       if (!controller.signal.aborted) {
-        const msg = err instanceof Error ? err.message : "Co-Pilot inference request failed.";
-        writeEvent({ error: msg });
+        writeEvent({ error: formatGeminiErrorMessage(err) });
       }
     } finally {
       if (!res.writableEnded) {

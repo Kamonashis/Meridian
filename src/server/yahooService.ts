@@ -404,18 +404,35 @@ export async function fetchOptions(symbol: string, requestedExp?: string): Promi
     [selExp]: { calls, puts },
   };
 
-  // Sample evenly across expirationDates (max 5 extra parallel fetches)
+  // Sample front-weighted across expirationDates (max 11 extra parallel fetches -> up to 12 total expiries)
+  // Near-term weeklies/monthlies carry the heaviest dealer gamma, while longer dates complete the surface.
   const extraTargets: string[] = [];
   if (expDates.length > 1) {
-    const indices = new Set<number>();
-    const desired = Math.min(5, expDates.length - 1);
-    for (let i = 1; i <= desired; i++) {
-      const idx = Math.min(expDates.length - 1, Math.round((i * (expDates.length - 1)) / (desired + 0.5)));
-      indices.add(idx);
+    const others = expDates.filter((e) => e !== selExp);
+    const maxExtra = Math.min(11, others.length);
+    const picked = new Set<number>();
+    if (others.length <= maxExtra) {
+      for (let i = 0; i < others.length; i++) picked.add(i);
+    } else {
+      // Take the first 5 nearest expirations consecutively for dense near-term gamma
+      const frontCount = Math.min(5, Math.ceil(maxExtra * 0.45));
+      for (let i = 0; i < frontCount; i++) picked.add(i);
+      // Distribute remaining slots across the rest of the calendar with slight front-weighting (p=1.25)
+      const remainingSlots = maxExtra - picked.size;
+      const tailStart = frontCount;
+      const tailSpan = others.length - 1 - tailStart;
+      for (let i = 1; i <= remainingSlots && tailSpan >= 0; i++) {
+        const frac = Math.pow(i / remainingSlots, 1.25);
+        const idx = Math.min(others.length - 1, tailStart + Math.round(frac * tailSpan));
+        picked.add(idx);
+      }
+      // Backfill if rounding collapsed two indices
+      for (let i = 0; i < others.length && picked.size < maxExtra; i++) {
+        picked.add(i);
+      }
     }
-    for (const idx of indices) {
-      const e = expDates[idx];
-      if (e !== selExp && !extraTargets.includes(e)) extraTargets.push(e);
+    for (const idx of Array.from(picked).sort((a, b) => a - b)) {
+      extraTargets.push(others[idx]);
     }
   }
 
@@ -2122,9 +2139,9 @@ export async function fetchUniverseScanChunk(params: {
       const rv63Series = closeToCloseVol(closes, 63);
       const rv21 = rv21Series[rv21Series.length - 1] ?? null;
       const rv63 = rv63Series[rv63Series.length - 1] ?? null;
-      const regRes = classifyVolatilityRegimes(rv21Series);
-      const regime = regRes.regimes[regRes.regimes.length - 1] ?? null;
-      const prevRegime = regRes.regimes.length >= 2 ? regRes.regimes[regRes.regimes.length - 2] ?? null : null;
+      const regRes = classifyVolatilityRegimes(rv21Series, 3);
+      const regime = (regRes.regimes[regRes.regimes.length - 1] ?? null) as 0 | 1 | 2 | null;
+      const prevRegime = (regRes.regimes.length >= 2 ? regRes.regimes[regRes.regimes.length - 2] ?? null : null) as 0 | 1 | 2 | null;
       const regimeFlipped = regime !== null && prevRegime !== null && regime !== prevRegime;
 
       let garchVol: number | null = null;

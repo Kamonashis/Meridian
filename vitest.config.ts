@@ -12,7 +12,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/lib/quant/__tests__/**/*.test.ts'],
+    include: ['src/lib/quant/__tests__/**/*.test.ts', 'src/components/charts/lightweightAdapter.test.ts'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html', 'lcov'],

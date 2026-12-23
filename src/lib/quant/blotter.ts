@@ -13,10 +13,10 @@ export interface FrozenEntrySnapshot {
   interval: string;
   range: string;
   benchmark: string;
-  regimeFilter: 'ALL' | 0 | 1 | 2;
+  regimeFilter: 'ALL' | number;
   seriesBasis: 'RAW' | 'RESIDUAL';
-  regimeState: 0 | 1 | 2 | null;
-  regimeLabel: 'LOW VOL' | 'NORMAL' | 'STRESS' | 'UNKNOWN';
+  regimeState: number | null;
+  regimeLabel: string;
   rv21: number | null;
   garchVol: number | null;
   harRvForecast: number | null;
@@ -152,11 +152,9 @@ function safeFinite(v: unknown, fallback = 0): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
-export function regimeToLabel(state: 0 | 1 | 2 | null): FrozenEntrySnapshot['regimeLabel'] {
-  if (state === 0) return 'LOW VOL';
-  if (state === 1) return 'NORMAL';
-  if (state === 2) return 'STRESS';
-  return 'UNKNOWN';
+export function regimeToLabel(state: number | null): FrozenEntrySnapshot['regimeLabel'] {
+  if (state === null || !Number.isFinite(state)) return 'UNKNOWN';
+  return String(Math.round(state));
 }
 
 export function daysBetweenIso(startIso: string, endIso: string): number {

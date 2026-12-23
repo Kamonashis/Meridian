@@ -643,21 +643,25 @@ export function parseCommand(raw: string): ParsedCommand {
       regime = 'ALL';
       label = 'Show all volatility regimes';
       tone = 'neutral';
+    } else if (/^[0-7]$/.test(rest)) {
+      regime = Number(rest);
+      label = `Filter to Regime ${rest}`;
+      tone = regime === 0 ? 'pos' : regime >= 3 ? 'neg' : 'cyan';
     } else if (rest === 'LOW' || rest === 'LOW VOL') {
       regime = 0;
-      label = 'Filter to Low Vol regime';
+      label = 'Filter to Regime 0';
       tone = 'pos';
     } else if (rest === 'NORMAL' || rest === 'NORM') {
       regime = 1;
-      label = 'Filter to Normal Vol regime';
+      label = 'Filter to Regime 1';
       tone = 'cyan';
     } else if (rest === 'STRESS' || rest === 'HIGH' || rest === 'HIGH VOL') {
       regime = 2;
-      label = 'Filter to Stress Vol regime';
+      label = 'Filter to Regime 2';
       tone = 'neg';
     }
     if (regime !== null) {
-      const displayVal = regime === 'ALL' ? 'ALL' : regime === 0 ? 'LOW VOL' : regime === 1 ? 'NORMAL' : 'STRESS';
+      const displayVal = regime === 'ALL' ? 'ALL' : String(regime);
       return {
         raw,
         intent: 'SET_REGIME',
@@ -668,7 +672,7 @@ export function parseCommand(raw: string): ParsedCommand {
         confidence: 1,
       };
     }
-    return unknownResult(raw, tokens, 'Expected REG ALL | LOW | NORMAL | STRESS');
+    return unknownResult(raw, tokens, 'Expected REG ALL | 0..7');
   }
 
   if (t0 === 'BASIS' && tokens.length === 2) {

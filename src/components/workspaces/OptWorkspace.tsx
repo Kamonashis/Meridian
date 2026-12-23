@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { EChartsCoreOption } from 'echarts';
 import { EquationItem, HistoryResponse, OptionsResponse, ThemeMode } from '../../lib/quant/types';
 import {
@@ -6,12 +6,18 @@ import {
   computeGEXAndSkew,
   timeToExpiryYears,
 } from '../../lib/quant/options';
+import { computeOptionsLevels } from '../../lib/quant/options-levels';
+import { buildPresetLegs, type StrategyLeg } from '../../lib/quant/strategy-builder';
 import { closeToCloseVol } from '../../lib/quant/volatility';
 import { SyncedChart } from '../charts/SyncedChart';
 import { KpiStrip, Panel, ToggleChip } from '../terminal/Panel';
 import { EquationDrawer } from '../terminal/EquationDrawer';
 import { DataBadge } from '../terminal/DataBadge';
 import { EarningsCalibrationStrip } from '../terminal/EarningsCalibrationStrip';
+import { GexHeatmapPanel } from '../options/GexHeatmapPanel';
+import { GexProfilePanel } from '../options/GexProfilePanel';
+import { OptionsChainPanel } from '../options/OptionsChainPanel';
+import { StrategyBuilderPanel } from '../options/StrategyBuilderPanel';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
 import { TerminalSkeleton } from '../ui/TerminalSkeleton';
 import { fmtCompact, fmtNum, fmtPct, fmtPrice } from '../../lib/format';
@@ -45,12 +51,63 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
   const [selectedExtraExps, setSelectedExtraExps] = useState<string[]>([]);
   const [showCallsSmile, setShowCallsSmile] = useState(true);
   const [showPutsSmile, setShowPutsSmile] = useState(true);
+  const [strategyLegs, setStrategyLegs] = useState<StrategyLeg[]>([]);
+  const initializedSymbolRef = useRef<string | null>(null);
   const quantContext = useQuantStore((s) => s.quantContext);
 
   const t = TERMINAL_TOKENS[theme];
   const xDefaults = useMemo(() => getTerminalXAxisDefaults(theme), [theme]);
   const yRight = useMemo(() => getRightYAxisDefaults(theme, 'right'), [theme]);
-  const yLeft = useMemo(() => getRightYAxisDefaults(theme, 'left'), [theme]);
+
+  useEffect(() => {
+    if (!options || !options.hasOptions) {
+      initializedSymbolRef.current = null;
+      setStrategyLegs([]);
+      return;
+    }
+    if (initializedSymbolRef.current === options.symbol) return;
+    initializedSymbolRef.current = options.symbol;
+    setStrategyLegs(
+      buildPresetLegs(
+        'iron_condor',
+        options.spot,
+        options.selectedExpiration,
+        options.calls,
+        options.puts,
+        options.riskFreeRate,
+        options.dividendYield,
+      ),
+    );
+  }, [options]);
+
+  const handleAddStrategyLeg = useCallback(
+    (
+      type: 'call' | 'put',
+      side: 'buy' | 'sell',
+      strike: number,
+      expiration: string,
+      premium: number,
+      iv: number,
+    ) => {
+      setStrategyLegs((prev) => {
+        if (prev.length >= 8) return prev;
+        return [
+          ...prev,
+          {
+            id: `chain-${type}-${side}-${strike}-${expiration}-${Date.now()}-${prev.length}`,
+            type,
+            side,
+            qty: 1,
+            strike,
+            expiration,
+            premium: Number(Math.max(0.01, premium).toFixed(2)),
+            iv: iv > 0.02 ? iv : 0.25,
+          },
+        ];
+      });
+    },
+    [],
+  );
 
   const rv21 = useMemo(() => {
     const closes = history.bars.map((b) => b.splitAdjClose);
@@ -72,6 +129,7 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
 
     const gex = computeGEXAndSkew(options.calls, options.puts, spot, T, r, q);
     const rnd = computeBreedenLitzenbergerRND(options.calls, options.puts, spot, T, r, q);
+    const levels = computeOptionsLevels(options.calls, options.puts, spot, T, r, q);
 
     // Term structure across all fetched expirations
     const term = availableChainExps.map((e) => {
@@ -86,7 +144,7 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
       };
     }).filter((t) => t.atmIV > 0);
 
-    return { spot, exp, T, r, q, gex, rnd, term };
+    return { spot, exp, T, r, q, gex, rnd, levels, term };
   }, [options, availableChainExps]);
 
   const toggleExtraExp = (exp: string) => {
@@ -215,54 +273,30 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
     };
   }, [analysis, rv21, t, xDefaults, yRight, theme]);
 
-  const gexOption = useMemo<EChartsCoreOption>(() => {
-    if (!analysis) return {};
-    const filtered = analysis.gex.rows.filter((r) => r.strike >= analysis.spot * 0.72 && r.strike <= analysis.spot * 1.28);
-    return {
-      animation: false,
-      legend: { type: 'scroll', top: 2, left: 10, right: 54, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
-      tooltip: {
-        trigger: 'axis',
-        confine: true,
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        padding: 0,
-        extraCssText: 'box-shadow:none;',
-        formatter: buildTerminalTooltip(theme, (v) => (typeof v === 'number' ? `$${fmtNum(v, 2)}M` : '—')),
-      },
-      grid: { left: 50, right: 54, top: 44, bottom: 24 },
-      xAxis: { type: 'category', data: filtered.map((r) => fmtNum(r.strike, 1)), ...xDefaults },
-      yAxis: [
-        { type: 'value', name: 'GEX $M', nameGap: 8, nameTextStyle: { color: t.textMuted, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft, splitNumber: 3 },
-        { type: 'value', name: 'Cum $M', nameGap: 8, nameTextStyle: { color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitLine: { show: false }, splitNumber: 3 },
-      ],
-      series: [
-        {
-          name: 'Net Dealer GEX ($M)',
-          type: 'bar',
-          yAxisIndex: 0,
-          data: filtered.map((r) => ({
-            value: Number(r.netGEX.toFixed(3)),
-            itemStyle: { color: r.netGEX >= 0 ? t.pos : t.neg },
-          })),
-        },
-        {
-          name: 'Cumulative GEX',
-          type: 'line',
-          yAxisIndex: 1,
-          data: filtered.map((r) => Number(r.cumNetGEX.toFixed(3))),
-          showSymbol: false,
-          lineStyle: { color: t.accentPrimary, width: 1.4 },
-        },
-      ],
-    };
-  }, [analysis, t, xDefaults, yLeft, yRight, theme]);
-
   const rndOption = useMemo<EChartsCoreOption>(() => {
     if (!analysis) return {};
+    const mean = analysis.rnd.impliedMean;
+    const std = Math.max(analysis.rnd.impliedStd, analysis.spot * 0.015);
+    const minK = mean - 3.8 * std;
+    const maxK = mean + 3.8 * std;
+    const strikes: number[] = [];
+    const density: number[] = [];
+    const benchmark: number[] = [];
+    for (let i = 0; i < analysis.rnd.strikes.length; i++) {
+      const k = analysis.rnd.strikes[i];
+      if (k >= minK && k <= maxK) {
+        strikes.push(k);
+        density.push(Number(analysis.rnd.density[i].toFixed(5)));
+        benchmark.push(Number(analysis.rnd.lognormalBenchmark[i].toFixed(5)));
+      }
+    }
+    const useFiltered = strikes.length >= 10;
+    const xStrikes = useFiltered ? strikes : analysis.rnd.strikes;
+    const yPdf = useFiltered ? density : analysis.rnd.density.map((d) => Number(d.toFixed(5)));
+    const yBench = useFiltered ? benchmark : analysis.rnd.lognormalBenchmark.map((d) => Number(d.toFixed(5)));
     return {
       animation: false,
-      legend: { top: 2, left: 10, right: 52, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
+      legend: { top: 2, left: 10, right: 56, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
       tooltip: {
         trigger: 'axis',
         confine: true,
@@ -272,14 +306,14 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
         extraCssText: 'box-shadow:none;',
         formatter: buildTerminalTooltip(theme, (v) => (typeof v === 'number' ? v.toFixed(5) : '—')),
       },
-      grid: { left: 12, right: 52, top: 28, bottom: 24 },
-      xAxis: { type: 'category', data: analysis.rnd.strikes.map((k) => fmtNum(k, 1)), ...xDefaults },
+      grid: { left: 12, right: 56, top: 34, bottom: 24 },
+      xAxis: { type: 'category', data: xStrikes.map((k) => fmtNum(k, 1)), ...xDefaults },
       yAxis: { type: 'value', ...yRight, splitNumber: 3 },
       series: [
         {
           name: 'Risk-Neutral PDF',
           type: 'line',
-          data: analysis.rnd.density.map((d) => Number(d.toFixed(5))),
+          data: yPdf,
           showSymbol: false,
           lineStyle: { color: t.series[3], width: 1.65 },
           areaStyle: { color: theme === 'dark' ? 'rgba(34, 184, 207, 0.16)' : 'rgba(14, 116, 144, 0.14)' },
@@ -287,7 +321,7 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
         {
           name: 'Lognormal Benchmark',
           type: 'line',
-          data: analysis.rnd.lognormalBenchmark.map((d) => Number(d.toFixed(5))),
+          data: yBench,
           showSymbol: false,
           lineStyle: { color: t.accentPrimary, width: 1.3, type: 'dashed' },
         },
@@ -357,14 +391,54 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
     <div className="flex flex-col min-w-0">
       <KpiStrip
         items={[
-          { label: 'ATM Implied Vol', value: fmtPct(analysis.gex.atmIV, 2), tone: 'cyan', sub: analysis.exp },
-          { label: '21d Realized Vol', value: fmtPct(rv21, 2) },
-          { label: 'VRP (IV − RV)', value: `${vrp >= 0 ? '+' : ''}${fmtPct(vrp, 2)}`, tone: vrp >= 0 ? 'positive' : 'negative' },
-          { label: '25Δ Skew (P−C)', value: analysis.gex.skew25Delta !== null ? fmtPct(analysis.gex.skew25Delta, 2, true) : '—', tone: 'amber' },
-          { label: 'Net Dealer GEX', value: `${fmtNum(analysis.gex.totalNetGEX, 1)}M`, tone: analysis.gex.totalNetGEX >= 0 ? 'positive' : 'negative', sub: 'per 1% move' },
-          { label: 'Zero-Gamma Flip', value: analysis.gex.zeroGammaFlip ? fmtPrice(analysis.gex.zeroGammaFlip, options.currency) : '—', tone: 'amber' },
-          { label: 'Call / Put Wall', value: `${analysis.gex.callWall ?? '—'} / ${analysis.gex.putWall ?? '—'}`, sub: `Spot ${fmtNum(analysis.spot, 1)}` },
-          { label: 'Put/Call OI Ratio', value: fmtNum(analysis.gex.putCallOIRatio, 2), sub: options.provenance },
+          {
+            label: 'ATM IV / VRP',
+            value: fmtPct(analysis.gex.atmIV, 2),
+            tone: 'cyan',
+            sub: `VRP ${vrp >= 0 ? '+' : ''}${fmtPct(vrp, 1)} · RV ${fmtPct(rv21, 1)}`,
+          },
+          {
+            label: '25Δ Skew (P−C)',
+            value: analysis.gex.skew25Delta !== null ? fmtPct(analysis.gex.skew25Delta, 2, true) : '—',
+            tone: 'amber',
+            sub: analysis.exp,
+          },
+          {
+            label: 'Net Dealer GEX',
+            value: `${fmtNum(analysis.gex.totalNetGEX, 1)}M`,
+            tone: analysis.gex.totalNetGEX >= 0 ? 'positive' : 'negative',
+            sub: 'per 1% move',
+          },
+          {
+            label: 'Zero-Gamma Flip',
+            value: analysis.gex.zeroGammaFlip ? fmtPrice(analysis.gex.zeroGammaFlip, options.currency) : '—',
+            tone: 'amber',
+            sub: `Spot ${fmtNum(analysis.spot, 1)}`,
+          },
+          {
+            label: 'Max Pain',
+            value: analysis.levels.maxPain ? fmtPrice(analysis.levels.maxPain, options.currency) : '—',
+            tone: 'amber',
+            sub: analysis.levels.maxPain
+              ? `${analysis.levels.maxPain >= analysis.spot ? '+' : ''}${fmtPct((analysis.levels.maxPain - analysis.spot) / analysis.spot, 1)} vs spot`
+              : 'OI pin',
+          },
+          {
+            label: 'Expected Move (±1σ)',
+            value: analysis.levels.expectedMove !== null ? `±${fmtPrice(analysis.levels.expectedMove, options.currency)}` : '—',
+            tone: 'cyan',
+            sub: analysis.levels.expectedMovePct !== null ? `±${fmtPct(analysis.levels.expectedMovePct, 1)} straddle` : analysis.exp,
+          },
+          {
+            label: 'Call / Put Wall',
+            value: `${analysis.gex.callWall ?? '—'} / ${analysis.gex.putWall ?? '—'}`,
+            sub: `Strike levels`,
+          },
+          {
+            label: 'Put/Call OI Ratio',
+            value: fmtNum(analysis.gex.putCallOIRatio, 2),
+            sub: options.provenance,
+          },
         ]}
       />
 
@@ -394,11 +468,22 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
           <DataBadge status={options.provenance} detail={`r=${fmtPct(options.riskFreeRate, 2)}`} />
         </div>
 
+        <GexHeatmapPanel
+          options={options}
+          theme={theme}
+          onExpirationChange={onExpirationChange}
+        />
+
+        <GexProfilePanel
+          options={options}
+          theme={theme}
+        />
+
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
           <Panel
             title="Volatility Smile & Moneyness"
             subtitle="Call (solid) vs. Put (dashed) IV across strikes"
-            className="xl:col-span-7"
+            className="xl:col-span-8"
             noPad
             actions={
               <>
@@ -407,36 +492,39 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
               </>
             }
           >
-            <SyncedChart option={smileOption} height={245} testId="opt-smile-chart" />
+            <SyncedChart option={smileOption} height={340} testId="opt-smile-chart" />
           </Panel>
           <Panel
             title="ATM IV Term Structure"
             subtitle="Dashed amber line = 21d Realized Volatility"
-            className="xl:col-span-5"
+            className="xl:col-span-4"
             noPad
           >
-            <SyncedChart option={termOption} height={245} testId="opt-term-chart" />
+            <SyncedChart option={termOption} height={340} testId="opt-term-chart" />
           </Panel>
         </div>
 
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
-          <Panel
-            title="Dealer Gamma Exposure (GEX) by Strike"
-            subtitle={`Call Wall: ${analysis.gex.callWall ?? '—'} · Put Wall: ${analysis.gex.putWall ?? '—'} · Flip: ${analysis.gex.zeroGammaFlip ? fmtNum(analysis.gex.zeroGammaFlip, 1) : '—'}`}
-            className="xl:col-span-6"
-            noPad
-          >
-            <SyncedChart option={gexOption} height={250} testId="opt-gex-chart" />
-          </Panel>
-          <Panel
-            title="Breeden-Litzenberger Risk-Neutral Density"
-            subtitle={`1σ: [${fmtNum(analysis.rnd.band1Sigma[0], 1)}, ${fmtNum(analysis.rnd.band1Sigma[1], 1)}] · 2σ: [${fmtNum(analysis.rnd.band2Sigma[0], 1)}, ${fmtNum(analysis.rnd.band2Sigma[1], 1)}]`}
-            className="xl:col-span-6"
-            noPad
-          >
-            <SyncedChart option={rndOption} height={250} testId="opt-rnd-chart" />
-          </Panel>
-        </div>
+        <Panel
+          title="Breeden-Litzenberger Risk-Neutral Density"
+          subtitle={`1σ: [${fmtNum(analysis.rnd.band1Sigma[0], 1)}, ${fmtNum(analysis.rnd.band1Sigma[1], 1)}] · 2σ: [${fmtNum(analysis.rnd.band2Sigma[0], 1)}, ${fmtNum(analysis.rnd.band2Sigma[1], 1)}]`}
+          noPad
+        >
+          <SyncedChart option={rndOption} height={290} testId="opt-rnd-chart" />
+        </Panel>
+
+        <OptionsChainPanel
+          options={options}
+          maxPain={analysis.levels.maxPain}
+          onExpirationChange={onExpirationChange}
+          onAddLeg={handleAddStrategyLeg}
+        />
+
+        <StrategyBuilderPanel
+          options={options}
+          theme={theme}
+          legs={strategyLegs}
+          onLegsChange={setStrategyLegs}
+        />
 
         <EquationDrawer equations={equations} />
 

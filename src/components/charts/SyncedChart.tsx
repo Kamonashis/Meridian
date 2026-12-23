@@ -1,8 +1,18 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import * as echarts from 'echarts';
 import type { ECharts, EChartsCoreOption } from 'echarts';
+import { Maximize2, Minimize2, Minus, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ThemeMode } from '../../lib/quant/types';
 import { useChartRegistry } from '../../providers/ChartRegistryProvider';
+import {
+  type ChartZoomState,
+  type ZoomAxisMode,
+  applyZoomStepToState,
+  buildZoomEnhancedOption,
+  buildZoomKey,
+  extractZoomStateFromOption,
+  isZoomStateActive,
+} from './chartZoom';
 
 export const MASTER_SYNC_GROUP = 'master-sync';
 
@@ -188,10 +198,35 @@ function readDocumentTheme(): ThemeMode {
   return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
 }
 
+function formatZoomSummary(state: ChartZoomState): string {
+  const x = state[buildZoomKey('x', 0)];
+  const y = state[buildZoomKey('y', 0)];
+  const parts: string[] = [];
+  if (x && typeof x.start === 'number' && typeof x.end === 'number' && (x.start > 0.05 || x.end < 99.95)) {
+    parts.push(`X ${Math.round(x.start)}–${Math.round(x.end)}%`);
+  }
+  if (y && typeof y.start === 'number' && typeof y.end === 'number' && (y.start > 0.05 || y.end < 99.95)) {
+    parts.push(`Y ${Math.round(y.start)}–${Math.round(y.end)}%`);
+  }
+  return parts.join(' · ');
+}
+
+function inferChartTitle(option: EChartsCoreOption, exportTitle?: string, testId?: string, resolvedId?: string): string {
+  const rawTitle = (option as { title?: { text?: string } | { text?: string }[] })?.title;
+  const inferredTitle = Array.isArray(rawTitle) ? rawTitle[0]?.text : rawTitle?.text;
+  if (exportTitle) return exportTitle;
+  if (inferredTitle) return inferredTitle;
+  if (testId) return testId.replace(/-chart$/i, '').replace(/[-_]+/g, ' ').toUpperCase();
+  return resolvedId || 'Chart';
+}
+
 export interface SyncedChartProps {
   option: EChartsCoreOption;
+  /** Legacy prop retained for compatibility; natural height-driven geometry is used by default. */
   height?: number | string;
-  /** ECharts connection group name. Pass `"master-sync"` (via `MASTER_SYNC_GROUP`) to sync crosshairs and zoom. */
+  /** Enforce square (1:1) canvas geometry. Defaults to false so charts use natural ratios per type. */
+  square?: boolean;
+  /** ECharts connection group name. Pass `"master-sync"` (via `MASTER_SYNC_GROUP`) to sync crosshairs and X zoom. */
   syncGroup?: string | false;
   /** Explicit terminal theme override. When omitted, tracks `<html class="dark">` dynamically. */
   theme?: ThemeMode;
@@ -205,7 +240,7 @@ export interface SyncedChartProps {
   onChartReady?: (instance: ECharts) => void;
   /** Stable identifier for PDF export registry. Defaults to React useId(). */
   chartId?: string;
-  /** Human-readable chart title used in exported PDF tear-sheets. */
+  /** Human-readable chart title used in fullscreen header and PDF export. */
   exportTitle?: string;
   id?: string;
   className?: string;
@@ -214,14 +249,17 @@ export interface SyncedChartProps {
 
 /**
  * Reusable Apache ECharts wrapper for Meridian Quant Terminal:
- * - Registers & switches `meridian-dark` / `meridian-light` themes dynamically while preserving zoom state
- * - Connects to `echarts.connect('master-sync')` for synchronized crosshairs, tooltips, and linked zoom sliders
- * - Registers live instance with `ChartRegistryProvider` for crisp 2x native PNG export (zero re-renders)
- * - Throttled `ResizeObserver` via `requestAnimationFrame` for zero-jank desktop & mobile container reflow
+ * - Square (1:1) responsive canvas geometry across all charts
+ * - Horizontal & vertical zoom (mousewheel, drag-pan, XY/X/Y lock, +/- buttons, toggleable sliders)
+ * - Fullscreen expand/collapse without tearing down the chart instance or losing zoom state
+ * - Preserves X and Y zoom windows continuously across live WebSocket tick updates
+ * - Registers & switches `meridian-dark` / `meridian-light` themes dynamically
+ * - Registers live instance with `ChartRegistryProvider` for crisp 2x native PNG export
  */
 export const SyncedChart: React.FC<SyncedChartProps> = ({
   option,
-  height = 240,
+  height = 280,
+  square = false,
   syncGroup,
   theme,
   loading = false,
@@ -240,19 +278,117 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<ECharts | null>(null);
-  const optionRef = useRef<EChartsCoreOption>(option);
+  const zoomStateRef = useRef<ChartZoomState>({});
+  const applyingOptionRef = useRef(false);
   const zoomCbRef = useRef(onDataZoom);
   const readyCbRef = useRef(onChartReady);
-  const lastZoomRef = useRef<[number, number] | null>(null);
+  const axisCountsRef = useRef<{ x: number; y: number }>({ x: 1, y: 1 });
 
   const [docTheme, setDocTheme] = useState<ThemeMode>(readDocumentTheme);
   const activeTheme: ThemeMode = theme ?? docTheme;
   const activeThemeRef = useRef<ThemeMode>(activeTheme);
 
-  optionRef.current = option;
+  const [zoomMode, setZoomMode] = useState<ZoomAxisMode>('xy');
+  const [slidersOpen, setSlidersOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [zoomSummary, setZoomSummary] = useState('');
+  const [hasZoom, setHasZoom] = useState(false);
+
+  const effectiveShowSliders = slidersOpen || isFullscreen;
+
+  const enhanced = useMemo(
+    () =>
+      buildZoomEnhancedOption(option, {
+        chartId: resolvedId,
+        zoomMode,
+        savedZoom: zoomStateRef.current,
+        theme: activeTheme,
+        showSliders: effectiveShowSliders,
+      }),
+    [option, resolvedId, zoomMode, activeTheme, effectiveShowSliders],
+  );
+
+  axisCountsRef.current = { x: enhanced.xGroupCount || 1, y: enhanced.yGroupCount || 1 };
+
+  const optionRef = useRef<EChartsCoreOption>(enhanced.option);
+  optionRef.current = enhanced.option;
   zoomCbRef.current = onDataZoom;
   readyCbRef.current = onChartReady;
   activeThemeRef.current = activeTheme;
+
+  const resolvedTitle = useMemo(
+    () => inferChartTitle(option, exportTitle, testId, resolvedId),
+    [option, exportTitle, testId, resolvedId],
+  );
+
+  const syncZoomUiState = useCallback((state: ChartZoomState) => {
+    const active = isZoomStateActive(state);
+    const summary = active ? formatZoomSummary(state) : '';
+    setHasZoom((prev) => (prev === active ? prev : active));
+    setZoomSummary((prev) => (prev === summary ? prev : summary));
+  }, []);
+
+  const applyZoomStateNow = useCallback((nextState: ChartZoomState) => {
+    zoomStateRef.current = nextState;
+    syncZoomUiState(nextState);
+    const inst = chartRef.current;
+    if (!inst || inst.isDisposed()) return;
+    const rebuilt = buildZoomEnhancedOption(option, {
+      chartId: resolvedId,
+      zoomMode,
+      savedZoom: nextState,
+      theme: activeTheme,
+      showSliders: effectiveShowSliders,
+    });
+    optionRef.current = rebuilt.option;
+    applyingOptionRef.current = true;
+    try {
+      inst.setOption(rebuilt.option, { notMerge: true, lazyUpdate: false });
+    } finally {
+      applyingOptionRef.current = false;
+    }
+  }, [option, resolvedId, zoomMode, activeTheme, effectiveShowSliders, syncZoomUiState]);
+
+  const handleZoomStep = useCallback((direction: 'in' | 'out') => {
+    const { x, y } = axisCountsRef.current;
+    const nextState = applyZoomStepToState(zoomStateRef.current, x, y, zoomMode, direction);
+    applyZoomStateNow(nextState);
+  }, [zoomMode, applyZoomStateNow]);
+
+  const handleResetZoom = useCallback(() => {
+    applyZoomStateNow({});
+    zoomCbRef.current?.(0, 100);
+  }, [applyZoomStateNow]);
+
+  // Escape exits fullscreen cleanly
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isFullscreen]);
+
+  // Resize chart smoothly when toggling fullscreen
+  useEffect(() => {
+    const inst = chartRef.current;
+    if (!inst || inst.isDisposed()) return;
+    const raf = requestAnimationFrame(() => {
+      if (chartRef.current && !chartRef.current.isDisposed()) {
+        chartRef.current.resize();
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [isFullscreen]);
 
   // Automatically observe `<html class="dark">` when theme prop is not explicitly supplied
   useEffect(() => {
@@ -267,7 +403,7 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
     return () => mo.disconnect();
   }, [theme]);
 
-  // Initialize / re-initialize ECharts instance on theme or syncGroup change
+  // Initialize / re-initialize ECharts instance on theme or syncGroup change only
   useEffect(() => {
     const el = containerRef.current;
     if (!el || emptyMessage) return;
@@ -286,10 +422,6 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
       echarts.connect(syncGroup);
     }
 
-    const rawTitle = (optionRef.current as { title?: { text?: string } | { text?: string }[] })?.title;
-    const inferredTitle = Array.isArray(rawTitle) ? rawTitle[0]?.text : rawTitle?.text;
-    const resolvedTitle = exportTitle || inferredTitle || testId || resolvedId;
-
     registry?.register(
       resolvedId,
       resolvedTitle,
@@ -299,28 +431,30 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
     );
 
     const handleZoom = (params: DataZoomEventPayload) => {
+      if (applyingOptionRef.current || instance.isDisposed()) return;
+      try {
+        const liveOpt = instance.getOption() as { dataZoom?: unknown };
+        const extracted = extractZoomStateFromOption(liveOpt?.dataZoom);
+        if (Object.keys(extracted).length > 0) {
+          zoomStateRef.current = { ...zoomStateRef.current, ...extracted };
+          syncZoomUiState(zoomStateRef.current);
+        }
+      } catch {
+        // Fallback to payload bounds
+      }
       const bounds = resolveZoomBounds(params);
-      if (!bounds) return;
-      lastZoomRef.current = bounds;
-      zoomCbRef.current?.(bounds[0], bounds[1]);
+      if (bounds) {
+        zoomCbRef.current?.(bounds[0], bounds[1]);
+      }
     };
     instance.on('datazoom', handleZoom as unknown as (...args: unknown[]) => void);
 
-    // Apply latest option immediately on mount / theme switch
-    instance.setOption(optionRef.current, { notMerge: true, lazyUpdate: false });
-
-    // Preserve active zoom window across dynamic theme switches
-    const savedZoom = lastZoomRef.current;
-    if (savedZoom && (savedZoom[0] > 0 || savedZoom[1] < 100)) {
-      try {
-        instance.dispatchAction({
-          type: 'dataZoom',
-          start: savedZoom[0],
-          end: savedZoom[1],
-        });
-      } catch {
-        // Ignore if this chart option has no dataZoom component
-      }
+    // Apply latest enhanced option (with saved zoom state already injected)
+    applyingOptionRef.current = true;
+    try {
+      instance.setOption(optionRef.current, { notMerge: true, lazyUpdate: false });
+    } finally {
+      applyingOptionRef.current = false;
     }
 
     readyCbRef.current?.(instance);
@@ -360,14 +494,37 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
       }
       chartRef.current = null;
     };
-  }, [activeTheme, syncGroup, emptyMessage, registry, resolvedId, exportTitle, testId]);
+  }, [activeTheme, syncGroup, emptyMessage, registry, resolvedId, resolvedTitle, syncZoomUiState]);
 
-  // Apply reactive option updates without tearing down instance
+  // Apply reactive option updates (including WebSocket ticks) while preserving live X & Y zoom
   useEffect(() => {
     const inst = chartRef.current;
     if (!inst || inst.isDisposed()) return;
-    inst.setOption(option, { notMerge: true, lazyUpdate: true });
-  }, [option]);
+    // Always re-read live zoom from instance just before updating so even un-emitted sync zooms persist
+    try {
+      const liveOpt = inst.getOption() as { dataZoom?: unknown };
+      const extracted = extractZoomStateFromOption(liveOpt?.dataZoom);
+      if (Object.keys(extracted).length > 0 && isZoomStateActive(extracted)) {
+        zoomStateRef.current = { ...zoomStateRef.current, ...extracted };
+      }
+    } catch {
+      // Safe ignore
+    }
+    const merged = buildZoomEnhancedOption(option, {
+      chartId: resolvedId,
+      zoomMode,
+      savedZoom: zoomStateRef.current,
+      theme: activeTheme,
+      showSliders: effectiveShowSliders,
+    });
+    optionRef.current = merged.option;
+    applyingOptionRef.current = true;
+    try {
+      inst.setOption(merged.option, { notMerge: true, lazyUpdate: false });
+    } finally {
+      applyingOptionRef.current = false;
+    }
+  }, [option, resolvedId, zoomMode, activeTheme, effectiveShowSliders]);
 
   // Loading overlay syncing with active terminal theme
   useEffect(() => {
@@ -394,23 +551,161 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
       <div
         id={id}
         data-testid={testId}
-        className={`flex w-full min-w-0 items-center justify-center font-mono text-xs t-text-muted ${className}`}
-        style={{ height: heightStyle }}
+        className={`flex w-full min-w-0 items-center justify-center font-mono text-xs t-text-muted ${
+          square ? 'aspect-square' : ''
+        } ${className}`}
+        style={square ? undefined : { height: heightStyle }}
       >
         {emptyMessage}
       </div>
     );
   }
 
+  const controlBtnClass = (active = false) =>
+    `inline-flex h-[18px] items-center justify-center rounded-[2px] border px-1 font-mono text-[9px] font-medium transition-colors cursor-pointer ${
+      active
+        ? 'border-[var(--accent-primary)]/70 bg-[var(--accent-primary-soft)] text-[var(--text-primary)]'
+        : 'border-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--bg-control)] hover:text-[var(--text-primary)]'
+    }`;
+
   return (
     <div
-      ref={containerRef}
-      id={id}
-      data-testid={testId}
-      data-theme={activeTheme}
-      data-sync-group={syncGroup || undefined}
-      className={`w-full min-w-0 ${className}`}
-      style={{ height: heightStyle }}
-    />
+      data-chart-shell={resolvedId}
+      data-fullscreen={isFullscreen ? 'true' : 'false'}
+      data-zoom-mode={zoomMode}
+      data-zoomed={hasZoom ? 'true' : 'false'}
+      data-zoom-summary={zoomSummary || 'full'}
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-[100] flex flex-col bg-[var(--bg-canvas)]/98 p-3 sm:p-4 backdrop-blur-[2px]'
+          : 'flex w-full min-w-0 flex-col'
+      }
+    >
+      {/* Slim chart zoom & fullscreen toolbar */}
+      <div
+        className={`flex h-[26px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-elevated)]/45 px-2 ${
+          isFullscreen ? 'mb-3 rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] h-9 px-3' : ''
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          {isFullscreen && (
+            <span className="truncate font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--text-primary)]">
+              {resolvedTitle}
+            </span>
+          )}
+          {hasZoom ? (
+            <span className="truncate font-mono text-[9px] tabular-nums text-[var(--accent-primary)]">
+              {zoomSummary || 'ZOOMED'}
+            </span>
+          ) : (
+            <span className="font-mono text-[9px] uppercase tracking-[0.06em] text-[var(--text-muted)] hidden sm:inline">
+              {zoomMode.toUpperCase()} Zoom
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {enhanced.isCartesian && (
+            <>
+              {(['xy', 'x', 'y'] as ZoomAxisMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  aria-label={`Set zoom axis mode to ${m.toUpperCase()} for ${resolvedTitle}`}
+                  aria-pressed={zoomMode === m}
+                  title={`Zoom ${m.toUpperCase()}`}
+                  onClick={() => setZoomMode(m)}
+                  className={controlBtnClass(zoomMode === m)}
+                >
+                  {m.toUpperCase()}
+                </button>
+              ))}
+              <span className="mx-0.5 h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+              <button
+                type="button"
+                aria-label={`Zoom in ${resolvedTitle}`}
+                title="Zoom in"
+                onClick={() => handleZoomStep('in')}
+                className={controlBtnClass(false)}
+              >
+                <Plus className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                aria-label={`Zoom out ${resolvedTitle}`}
+                title="Zoom out"
+                onClick={() => handleZoomStep('out')}
+                className={controlBtnClass(false)}
+              >
+                <Minus className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                aria-label={`Toggle zoom sliders for ${resolvedTitle}`}
+                aria-pressed={effectiveShowSliders}
+                title="Toggle H/V zoom sliders"
+                onClick={() => setSlidersOpen((v) => !v)}
+                className={controlBtnClass(effectiveShowSliders)}
+              >
+                <SlidersHorizontal className="h-2.5 w-2.5" />
+              </button>
+              <button
+                type="button"
+                aria-label={`Reset zoom for ${resolvedTitle}`}
+                title="Reset zoom"
+                disabled={!hasZoom}
+                onClick={handleResetZoom}
+                className={`${controlBtnClass(false)} disabled:opacity-35 disabled:pointer-events-none`}
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+              </button>
+              <span className="mx-0.5 h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+            </>
+          )}
+          <button
+            type="button"
+            aria-label={isFullscreen ? `Exit fullscreen for ${resolvedTitle}` : `Expand ${resolvedTitle} to fullscreen`}
+            title={isFullscreen ? 'Exit fullscreen (Esc)' : 'Expand to fullscreen'}
+            onClick={() => setIsFullscreen((v) => !v)}
+            className={controlBtnClass(isFullscreen)}
+          >
+            {isFullscreen ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Canvas wrapper — natural aspect ratio inline and full widescreen viewport in fullscreen */}
+      <div
+        className={
+          isFullscreen
+            ? 'flex flex-1 min-h-0 w-full items-stretch justify-stretch'
+            : 'w-full min-w-0'
+        }
+      >
+        <div
+          ref={containerRef}
+          id={id}
+          data-testid={testId}
+          data-theme={activeTheme}
+          data-sync-group={syncGroup || undefined}
+          data-chart-canvas="true"
+          data-zoom-mode={zoomMode}
+          data-zoomed={hasZoom ? 'true' : 'false'}
+          data-zoom-summary={zoomSummary || 'full'}
+          className={
+            isFullscreen
+              ? 'h-full w-full min-h-0 min-w-0 border border-[var(--border-strong)] bg-[var(--bg-panel)]'
+              : `w-full min-w-0 ${square ? 'aspect-square' : ''} ${className}`
+          }
+          style={
+            isFullscreen
+              ? { width: '100%', height: 'calc(100vh - 96px)' }
+              : square
+                ? undefined
+                : { height: heightStyle }
+          }
+        />
+      </div>
+    </div>
   );
 };

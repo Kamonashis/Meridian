@@ -207,9 +207,9 @@ export function buildTickerSignalSnapshot(input: BuildSnapshotInput): TickerSign
   const rv21 = rv21Series[lastIdx] ?? null;
   const rv63 = rv63Series[lastIdx] ?? null;
 
-  const regimeRes = classifyVolatilityRegimes(rv21Series);
-  const currentRegime = regimeRes.regimes[lastIdx] ?? null;
-  const prevRegime = lastIdx >= 1 ? (regimeRes.regimes[lastIdx - 1] ?? null) : null;
+  const regimeRes = classifyVolatilityRegimes(rv21Series, 3);
+  const currentRegime = (regimeRes.regimes[lastIdx] ?? null) as 0 | 1 | 2 | null;
+  const prevRegime = (lastIdx >= 1 ? (regimeRes.regimes[lastIdx - 1] ?? null) : null) as 0 | 1 | 2 | null;
   const regimeFlipped = currentRegime !== null && prevRegime !== null && currentRegime !== prevRegime;
 
   // Out-of-sample VaR & ES computed strictly excluding bar t

@@ -429,16 +429,21 @@ export function fitHarRV(bars: OHLCVBar[], periodsPerYear = ANN): HarRvResult {
 }
 
 export interface VolatilityRegimeResult {
-  regimes: (0 | 1 | 2 | null)[]; // 0=Low, 1=Normal, 2=High Stress
-  means: [number, number, number]; // annualized vol centers
-  stds: [number, number, number];
-  weights: [number, number, number];
-  thresholds: [number, number];
-  counts: [number, number, number];
+  regimes: (number | null)[]; // 0 = lowest vol ... numStates-1 = highest vol
+  means: number[]; // annualized vol centers sorted ascending
+  stds: number[];
+  weights: number[];
+  thresholds: number[]; // length numStates - 1
+  counts: number[];
+  numStates: number;
 }
 
-/** 3-state EM Gaussian Mixture Model on log-volatility (Low / Normal / Stress) */
-export function classifyVolatilityRegimes(volSeries: (number | null)[]): VolatilityRegimeResult {
+/** K-state EM Gaussian Mixture Model on log-volatility (default 4 states, sorted ascending by vol) */
+export function classifyVolatilityRegimes(
+  volSeries: (number | null)[],
+  numStates = 4,
+): VolatilityRegimeResult {
+  const kCount = Math.max(2, Math.min(8, Math.round(Number.isFinite(numStates) ? numStates : 4)));
   const validIdx: number[] = [];
   const logVols: number[] = [];
   for (let i = 0; i < volSeries.length; i++) {
@@ -449,50 +454,57 @@ export function classifyVolatilityRegimes(volSeries: (number | null)[]): Volatil
     }
   }
 
-  const regimes: (0 | 1 | 2 | null)[] = new Array(volSeries.length).fill(null);
-  if (logVols.length < 20) {
+  const regimes: (number | null)[] = new Array(volSeries.length).fill(null);
+  if (logVols.length < Math.max(20, kCount * 4)) {
+    const fallbackMeans = Array.from({ length: kCount }, (_, s) => 0.12 + (0.34 * s) / Math.max(1, kCount - 1));
+    const fallbackThresholds = Array.from({ length: kCount - 1 }, (_, s) =>
+      Math.sqrt(fallbackMeans[s] * fallbackMeans[s + 1]),
+    );
     return {
       regimes,
-      means: [0.15, 0.25, 0.4],
-      stds: [0.05, 0.05, 0.1],
-      weights: [0.33, 0.34, 0.33],
-      thresholds: [0.2, 0.32],
-      counts: [0, 0, 0],
+      means: fallbackMeans,
+      stds: new Array(kCount).fill(0.06),
+      weights: new Array(kCount).fill(1 / kCount),
+      thresholds: fallbackThresholds,
+      counts: new Array(kCount).fill(0),
+      numStates: kCount,
     };
   }
 
   const sorted = [...logVols].sort((a, b) => a - b);
-  let mu = [quantile(sorted, 0.2), quantile(sorted, 0.5), quantile(sorted, 0.85)];
+  const mu = Array.from({ length: kCount }, (_, k) => quantile(sorted, (k + 0.5) / kCount));
+  const logMean = mean(logVols);
   const globalStd = Math.max(
-    Math.sqrt(clampVariance(logVols.reduce((s, x) => s + Math.pow(x - mean(logVols), 2), 0) / logVols.length)),
+    Math.sqrt(clampVariance(logVols.reduce((s, x) => s + Math.pow(x - logMean, 2), 0) / logVols.length)),
     0.05,
   );
-  let sig = [globalStd * 0.5, globalStd * 0.5, globalStd * 0.7];
-  let w = [0.3, 0.45, 0.25];
+  const sig = Array.from({ length: kCount }, (_, k) =>
+    globalStd * (k === 0 || k === kCount - 1 ? 0.65 : 0.45),
+  );
+  const w = new Array(kCount).fill(1 / kCount);
 
   const m = logVols.length;
-  const resp: number[][] = Array.from({ length: m }, () => [0, 0, 0]);
+  const resp: number[][] = Array.from({ length: m }, () => new Array(kCount).fill(0));
 
-  for (let iter = 0; iter < 25; iter++) {
+  for (let iter = 0; iter < 30; iter++) {
     // E-step
     for (let i = 0; i < m; i++) {
       let sum = 0;
-      for (let k = 0; k < 3; k++) {
-        const z = (logVols[i] - mu[k]) / Math.max(sig[k], 0.02);
-        const p = w[k] * Math.exp(-0.5 * z * z) / Math.max(sig[k], 0.02);
+      for (let k = 0; k < kCount; k++) {
+        const sSafe = Math.max(sig[k], 0.02);
+        const z = (logVols[i] - mu[k]) / sSafe;
+        const p = (w[k] * Math.exp(-0.5 * z * z)) / sSafe;
         resp[i][k] = p;
         sum += p;
       }
       if (sum < EPS) {
-        resp[i] = [1 / 3, 1 / 3, 1 / 3];
+        for (let k = 0; k < kCount; k++) resp[i][k] = 1 / kCount;
       } else {
-        resp[i][0] /= sum;
-        resp[i][1] /= sum;
-        resp[i][2] /= sum;
+        for (let k = 0; k < kCount; k++) resp[i][k] /= sum;
       }
     }
     // M-step
-    for (let k = 0; k < 3; k++) {
+    for (let k = 0; k < kCount; k++) {
       let nk = 0;
       let sumX = 0;
       for (let i = 0; i < m; i++) {
@@ -510,35 +522,37 @@ export function classifyVolatilityRegimes(volSeries: (number | null)[]): Volatil
     }
   }
 
-  // Sort components by mean log-vol ascending (Low < Normal < Stress)
-  const order = [0, 1, 2].sort((a, b) => mu[a] - mu[b]);
-  const counts: [number, number, number] = [0, 0, 0];
+  // Sort components by mean log-vol ascending (0 < 1 < ... < K-1)
+  const order = Array.from({ length: kCount }, (_, k) => k).sort((a, b) => mu[a] - mu[b]);
+  const counts = new Array(kCount).fill(0);
 
   for (let i = 0; i < m; i++) {
-    let bestState: 0 | 1 | 2 = 0;
+    let bestState = 0;
     let bestR = -1;
-    for (let s = 0; s < 3; s++) {
+    for (let s = 0; s < kCount; s++) {
       const k = order[s];
       if (resp[i][k] > bestR) {
         bestR = resp[i][k];
-        bestState = s as 0 | 1 | 2;
+        bestState = s;
       }
     }
     regimes[validIdx[i]] = bestState;
     counts[bestState]++;
   }
 
-  const sMu: [number, number, number] = [Math.exp(mu[order[0]]), Math.exp(mu[order[1]]), Math.exp(mu[order[2]])];
-  const sSig: [number, number, number] = [sig[order[0]], sig[order[1]], sig[order[2]]];
-  const sW: [number, number, number] = [w[order[0]], w[order[1]], w[order[2]]];
+  const sMu = order.map((k) => Math.exp(mu[k]));
+  const sSig = order.map((k) => sig[k]);
+  const sW = order.map((k) => w[k]);
+  const thresholds = Array.from({ length: kCount - 1 }, (_, s) => Math.sqrt(sMu[s] * sMu[s + 1]));
 
   return {
     regimes,
     means: sMu,
     stds: sSig,
     weights: sW,
-    thresholds: [Math.sqrt(sMu[0] * sMu[1]), Math.sqrt(sMu[1] * sMu[2])],
+    thresholds,
     counts,
+    numStates: kCount,
   };
 }
 

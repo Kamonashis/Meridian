@@ -25,7 +25,7 @@ export type WorkspaceId =
   | 'SCAN'
   | 'BLOTTER';
 export type ThemeMode = 'dark' | 'light';
-export type RegimeFilter = 'ALL' | 0 | 1 | 2;
+export type RegimeFilter = 'ALL' | number;
 export type SeriesBasis = 'RAW' | 'RESIDUAL';
 
 export interface OHLCVBar {

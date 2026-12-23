@@ -220,7 +220,7 @@ export function runScriptBacktest(params: {
   dates: string[];
   returns: number[]; // simple or log returns aligned to dates (length N)
   signal: number[]; // evaluated formula series aligned to dates (length N)
-  regimes?: (0 | 1 | 2 | null)[];
+  regimes?: (number | null)[];
   causalVolAnn?: (number | null | undefined)[];
   config?: Partial<ScriptBacktestConfig>;
 }): ScriptBacktestResult {
@@ -232,6 +232,9 @@ export function runScriptBacktest(params: {
   const volSeries = params.causalVolAnn && params.causalVolAnn.length >= n
     ? params.causalVolAnn.slice(0, n).map((v) => (typeof v === 'number' && Number.isFinite(v) && v > 0.02 ? v : NaN))
     : computeCausalVol(rets, 21);
+  const maxRegimeState = params.regimes
+    ? params.regimes.reduce<number>((mx, r) => (r !== null && r > mx ? r : mx), 2)
+    : 2;
 
   const costRate = clamp(cfg.costBps, 0, 50) / 10_000;
   const lMax = Math.max(0.1, Math.min(5, cfg.maxLeverage));
@@ -246,8 +249,8 @@ export function runScriptBacktest(params: {
     const s = sig[t];
     const reg = params.regimes?.[t] ?? null;
     const gatedOut =
-      (cfg.regimeGate === 'FLAT_IN_STRESS' && reg === 2) ||
-      (cfg.regimeGate === 'LOW_NORMAL_ONLY' && reg !== 0 && reg !== 1);
+      (cfg.regimeGate === 'FLAT_IN_STRESS' && reg === maxRegimeState) ||
+      (cfg.regimeGate === 'LOW_NORMAL_ONLY' && reg !== null && reg >= maxRegimeState);
 
     let w = 0;
     if (!gatedOut && Number.isFinite(s)) {
