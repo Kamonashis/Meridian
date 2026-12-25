@@ -603,7 +603,7 @@ export const ScriptWorkspace: React.FC<ScriptWorkspaceProps> = ({ history, theme
               type="button"
               data-testid="script-run-btn"
               onClick={handleRun}
-              className="h-7 inline-flex items-center gap-1 px-3 border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer"
+              className="h-7 inline-flex items-center gap-1 px-3 border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] cursor-pointer"
             >
               <Play className="h-3 w-3" /> Run
             </button>

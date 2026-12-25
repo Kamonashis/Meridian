@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
+import { useCrosshairSync } from '../../providers/CrosshairSyncProvider';
 import type { RegimeFilter } from '../../lib/quant/types';
 import {
   REGIME_COUNT_OPTIONS,
@@ -40,6 +41,27 @@ export const ConditioningRibbon: React.FC = () => {
       workspace: s.workspace,
     })),
   );
+  const crosshairSync = useCrosshairSync();
+  const syncBadgeRef = useRef<HTMLSpanElement | null>(null);
+  const syncLabelRef = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    if (!crosshairSync) return;
+    return crosshairSync.subscribeHud((payload) => {
+      const badge = syncBadgeRef.current;
+      const lbl = syncLabelRef.current;
+      if (!badge || !lbl) return;
+      if (payload.epochMs !== null && payload.label) {
+        lbl.textContent = payload.label;
+        badge.setAttribute('data-active', 'true');
+        badge.style.display = 'inline-flex';
+      } else {
+        lbl.textContent = '';
+        badge.setAttribute('data-active', 'false');
+        badge.style.display = 'none';
+      }
+    });
+  }, [crosshairSync]);
 
   const counts = ctx?.regimeCounts ?? new Array(regimeCount).fill(0);
   const total = ctx?.regimeValidTotal ?? 0;
@@ -171,6 +193,17 @@ export const ConditioningRibbon: React.FC = () => {
 
       {/* Right: Compact Live Telemetry Strip */}
       <div className="flex items-center gap-2.5 font-mono text-[11px] tabular-nums shrink-0 min-w-0 ml-auto">
+        <span
+          ref={syncBadgeRef}
+          data-testid="global-crosshair-readout"
+          data-active="false"
+          style={{ display: 'none' }}
+          className="h-5 items-center gap-1 rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-1.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--accent-primary)] whitespace-nowrap"
+          aria-live="off"
+        >
+          <span aria-hidden="true">⌖</span>
+          <span ref={syncLabelRef} />
+        </span>
         <span className="whitespace-nowrap inline-flex items-center gap-1">
           <span className="text-[10px] text-[var(--text-muted)]">STATE</span>
           {latestColor && (

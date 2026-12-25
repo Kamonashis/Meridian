@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ECharts, EChartsCoreOption } from 'echarts';
 import {
   buildGEXHeatmapMatrix,
@@ -11,17 +11,38 @@ import {
 import { OptionsResponse, ThemeMode } from '../../lib/quant/types';
 import { SyncedChart } from '../charts/SyncedChart';
 import { Panel, ToggleChip } from '../terminal/Panel';
-import { fmtCompact, fmtNum, fmtPct, fmtPrice } from '../../lib/format';
+import { fmtNum, fmtPrice } from '../../lib/format';
 import {
   TERMINAL_MONO_STACK,
   TERMINAL_TOKENS,
   getDivergingHeatmapPalette,
 } from '../../lib/charts/terminal-theme';
+import {
+  buildHeatmapHoverPayload,
+  fmtSignedM,
+  type GexHeatmapHoverTarget,
+} from './gexHoverCard';
+import {
+  PersistentHoverCard,
+  type PersistentHoverCardHandle,
+} from './PersistentHoverCard';
+import {
+  findNearestStrikeIndex,
+  type StrikeSyncBus,
+} from './strikeLink';
+import { useCrosshairSync } from '../../providers/CrosshairSyncProvider';
+import { parseTemporalMs } from '../../lib/charts/crosshairSync';
+
+const HEATMAP_SYNC_X_AXES: readonly number[] = [0, 2];
+const EXPIRY_SYNC_MAX_GAP_MS = 45 * 86_400_000;
 
 interface GexHeatmapPanelProps {
   options: OptionsResponse;
   theme: ThemeMode;
   onExpirationChange: (exp: string) => void;
+  linkedStrike?: number | null;
+  onSelectStrike?: (strike: number) => void;
+  strikeSyncBus?: StrikeSyncBus;
 }
 
 const GREEK_OPTIONS: { id: GEXGreekMode; label: string; code: string; unit: string; title: string }[] = [
@@ -49,14 +70,6 @@ const RANGE_OPTIONS: { id: GEXRangeFilter; label: string }[] = [
   { id: '25', label: '±25%' },
   { id: 'all', label: 'All' },
 ];
-
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 function getSequentialPalette(metric: GEXMetricMode, theme: ThemeMode): string[] {
   if (metric === 'call') {
@@ -100,15 +113,6 @@ function pickCellLabelColor(
   return intensity > 0.55 ? '#FFFFFF' : '#1E293B';
 }
 
-function fmtSignedM(val: number): string {
-  const sign = val > 0 ? '+' : val < 0 ? '−' : '';
-  const abs = Math.abs(val);
-  if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(2)}B`;
-  if (abs >= 100) return `${sign}$${abs.toFixed(0)}M`;
-  if (abs >= 10) return `${sign}$${abs.toFixed(1)}M`;
-  return `${sign}$${abs.toFixed(2)}M`;
-}
-
 function fmtUnsignedM(val: number): string {
   const abs = Math.abs(val);
   if (abs >= 1000) return `$${(abs / 1000).toFixed(2)}B`;
@@ -121,6 +125,9 @@ export const GexHeatmapPanel: React.FC<GexHeatmapPanelProps> = ({
   options,
   theme,
   onExpirationChange,
+  linkedStrike = null,
+  onSelectStrike,
+  strikeSyncBus,
 }) => {
   const [greek, setGreek] = useState<GEXGreekMode>('gamma');
   const [metric, setMetric] = useState<GEXMetricMode>('net');
@@ -144,28 +151,214 @@ export const GexHeatmapPanel: React.FC<GexHeatmapPanelProps> = ({
     [options, greek, metric, weight, rangePct],
   );
 
+  const crosshairSync = useCrosshairSync();
+  const chartWrapRef = useRef<HTMLDivElement | null>(null);
+  const chartInstRef = useRef<ECharts | null>(null);
+  const syncedHighlightIdxRef = useRef<number>(-1);
+  const syncedExpIdxRef = useRef<number>(-1);
+  const hoverCardRef = useRef<PersistentHoverCardHandle | null>(null);
+  const hoveredTargetRef = useRef<GexHeatmapHoverTarget | null>(null);
+  const pointerPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pointerInsideRef = useRef(false);
+  const [isCompactWidth, setIsCompactWidth] = useState(false);
+  const latestDataRef = useRef({ matrix, greekMeta, weight, theme, onExpirationChange, onSelectStrike, strikeSyncBus, crosshairSync });
+  latestDataRef.current = { matrix, greekMeta, weight, theme, onExpirationChange, onSelectStrike, strikeSyncBus, crosshairSync };
+
+  const expSyncValues = useMemo(
+    () => matrix.expirations.map((e) => e.exp),
+    [matrix.expirations],
+  );
+
+  const handleSyncTimeHover = useCallback((dataIndex: number, _epochMs: number, instance: ECharts) => {
+    const prevIdx = syncedExpIdxRef.current;
+    if (prevIdx >= 0 && prevIdx !== dataIndex) {
+      instance.dispatchAction({ type: 'downplay', seriesId: 'gex-hm-exp-bar', dataIndex: prevIdx });
+    }
+    syncedExpIdxRef.current = dataIndex;
+    instance.dispatchAction({ type: 'highlight', seriesId: 'gex-hm-exp-bar', dataIndex });
+  }, []);
+
+  const handleSyncTimeClear = useCallback((instance: ECharts) => {
+    const prevIdx = syncedExpIdxRef.current;
+    if (prevIdx >= 0) {
+      instance.dispatchAction({ type: 'downplay', seriesId: 'gex-hm-exp-bar', dataIndex: prevIdx });
+      syncedExpIdxRef.current = -1;
+    }
+  }, []);
+
+  useEffect(() => {
+    const el = chartWrapRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect?.width ?? 0;
+      setIsCompactWidth((prev) => {
+        const next = w > 0 && w < 820;
+        return prev === next ? prev : next;
+      });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Subscribe to sibling strike hover events (zero React re-renders)
+  useEffect(() => {
+    if (!strikeSyncBus) return;
+    return strikeSyncBus.subscribe((evt) => {
+      if (evt.sourceId === 'gex-heatmap') return;
+      const inst = chartInstRef.current;
+      if (!inst || inst.isDisposed()) return;
+      const prevIdx = syncedHighlightIdxRef.current;
+      if (prevIdx >= 0) {
+        inst.dispatchAction({ type: 'downplay', seriesId: 'gex-hm-strike-bar', dataIndex: prevIdx });
+        syncedHighlightIdxRef.current = -1;
+      }
+      if (evt.strike === null) return;
+      const strikes = latestDataRef.current.matrix.strikes.map((s) => s.strike);
+      const idx = findNearestStrikeIndex(strikes, evt.strike);
+      if (idx >= 0) {
+        syncedHighlightIdxRef.current = idx;
+        inst.dispatchAction({ type: 'highlight', seriesId: 'gex-hm-strike-bar', dataIndex: idx });
+      }
+    });
+  }, [strikeSyncBus]);
+
   // Compact vertical rhythm so heatmap + expiry dates + color legend fit cleanly above the fold on 1440×900
   const chartHeight = useMemo(() => {
     const nRows = matrix.strikes.length;
     return Math.max(412, Math.min(532, nRows * 19 + 156));
   }, [matrix.strikes.length]);
 
-  const handleChartReady = useCallback(
-    (instance: ECharts) => {
-      instance.off('click');
-      instance.on('click', (params: unknown) => {
-        const p = params as { seriesId?: string; dataIndex?: number; value?: unknown };
-        if (p.seriesId === 'gex-hm-main' && Array.isArray(p.value) && typeof p.value[0] === 'number') {
-          const exp = matrix.expirations[p.value[0]];
-          if (exp) onExpirationChange(exp.exp);
-        } else if (p.seriesId === 'gex-hm-exp-bar' && typeof p.dataIndex === 'number') {
-          const exp = matrix.expirations[p.dataIndex];
-          if (exp) onExpirationChange(exp.exp);
+  // Patch the existing hover-info card DOM strictly in place when WebSocket ticks update `matrix`
+  useEffect(() => {
+    const target = hoveredTargetRef.current;
+    if (!target || !hoverCardRef.current) return;
+    if (!matrix.hasExposureData) {
+      hoveredTargetRef.current = null;
+      hoverCardRef.current.hide();
+      return;
+    }
+    const payload = buildHeatmapHoverPayload(matrix, target, greekMeta, weight, theme);
+    if (payload) {
+      hoverCardRef.current.update(payload, theme);
+    } else {
+      hoveredTargetRef.current = null;
+      hoverCardRef.current.hide();
+    }
+  }, [matrix, greekMeta, weight, theme]);
+
+  const handleChartReady = useCallback((instance: ECharts) => {
+    chartInstRef.current = instance;
+    instance.off('click');
+    instance.on('click', (params: unknown) => {
+      const { matrix: latestMatrix, onExpirationChange: latestOnExp, onSelectStrike: latestOnStrike } = latestDataRef.current;
+      const p = params as { seriesId?: string; dataIndex?: number; value?: unknown };
+      if (p.seriesId === 'gex-hm-main' && Array.isArray(p.value) && typeof p.value[0] === 'number') {
+        const exp = latestMatrix.expirations[p.value[0]];
+        if (exp) latestOnExp(exp.exp);
+        if (typeof p.value[1] === 'number') {
+          const strikeObj = latestMatrix.strikes[p.value[1]];
+          if (strikeObj) latestOnStrike?.(strikeObj.strike);
         }
-      });
-    },
-    [matrix.expirations, onExpirationChange],
-  );
+      } else if (p.seriesId === 'gex-hm-strike-bar' && typeof p.dataIndex === 'number') {
+        const strikeObj = latestMatrix.strikes[p.dataIndex];
+        if (strikeObj) latestOnStrike?.(strikeObj.strike);
+      } else if (p.seriesId === 'gex-hm-exp-bar' && typeof p.dataIndex === 'number') {
+        const exp = latestMatrix.expirations[p.dataIndex];
+        if (exp) latestOnExp(exp.exp);
+      }
+    });
+
+    const resolveTarget = (params: unknown): GexHeatmapHoverTarget | null => {
+      const p = params as { seriesId?: string; dataIndex?: number; value?: unknown };
+      if (p.seriesId === 'gex-hm-main' && Array.isArray(p.value)) {
+        const expIdx = Number(p.value[0]);
+        const sIdx = Number(p.value[1]);
+        if (Number.isInteger(expIdx) && Number.isInteger(sIdx)) {
+          return { kind: 'cell', expIdx, sIdx };
+        }
+      } else if (p.seriesId === 'gex-hm-strike-bar' && typeof p.dataIndex === 'number') {
+        return { kind: 'strike', sIdx: p.dataIndex };
+      } else if (p.seriesId === 'gex-hm-exp-bar' && typeof p.dataIndex === 'number') {
+        return { kind: 'exp', expIdx: p.dataIndex };
+      }
+      return null;
+    };
+
+    const showTargetFromEvent = (params: unknown) => {
+      const target = resolveTarget(params);
+      if (!target) return;
+      hoveredTargetRef.current = target;
+      const { matrix: m, greekMeta: gm, weight: w, theme: th, strikeSyncBus: bus, crosshairSync: xSync } = latestDataRef.current;
+      if (target.kind === 'cell' || target.kind === 'strike') {
+        const sRow = m.strikes[target.sIdx];
+        if (sRow) bus?.emitHover('gex-heatmap', sRow.strike);
+      } else {
+        bus?.emitLeave('gex-heatmap');
+      }
+      if (target.kind === 'cell' || target.kind === 'exp') {
+        const expRow = m.expirations[target.expIdx];
+        const ms = expRow ? parseTemporalMs(expRow.exp) : null;
+        if (ms !== null) xSync?.emitTime('opt-gex-heatmap-chart', ms, false);
+      } else {
+        xSync?.clearTime('opt-gex-heatmap-chart');
+      }
+      const payload = buildHeatmapHoverPayload(m, target, gm, w, th);
+      if (!payload) return;
+      const ev = (params as { event?: { offsetX?: number; offsetY?: number; event?: MouseEvent } })?.event;
+      let px = pointerPosRef.current.x;
+      let py = pointerPosRef.current.y;
+      if (ev?.event && chartWrapRef.current) {
+        const rect = chartWrapRef.current.getBoundingClientRect();
+        px = ev.event.clientX - rect.left;
+        py = ev.event.clientY - rect.top;
+        pointerPosRef.current = { x: px, y: py };
+      } else if (typeof ev?.offsetX === 'number' && typeof ev?.offsetY === 'number') {
+        px = ev.offsetX;
+        py = ev.offsetY + 26;
+        pointerPosRef.current = { x: px, y: py };
+      }
+      hoverCardRef.current?.show(payload, px, py, th);
+    };
+
+    instance.off('mouseover');
+    instance.on('mouseover', showTargetFromEvent);
+    instance.off('mousemove');
+    instance.on('mousemove', showTargetFromEvent);
+    instance.off('globalout');
+    instance.on('globalout', () => {
+      // Ignore spurious globalout emitted by ECharts during WebSocket setOption redraws
+      if (pointerInsideRef.current) return;
+      hoveredTargetRef.current = null;
+      hoverCardRef.current?.hide();
+      latestDataRef.current.strikeSyncBus?.emitLeave('gex-heatmap');
+      latestDataRef.current.crosshairSync?.clearTime('opt-gex-heatmap-chart');
+    });
+  }, []);
+
+  const handleWrapPointerEnter = useCallback(() => {
+    pointerInsideRef.current = true;
+  }, []);
+
+  const handleWrapPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    pointerInsideRef.current = true;
+    const wrap = chartWrapRef.current;
+    if (!wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    pointerPosRef.current = { x: px, y: py };
+    if (hoveredTargetRef.current) {
+      hoverCardRef.current?.move(px, py);
+    }
+  }, []);
+
+  const handleWrapPointerLeave = useCallback(() => {
+    pointerInsideRef.current = false;
+    hoveredTargetRef.current = null;
+    hoverCardRef.current?.hide();
+    latestDataRef.current.strikeSyncBus?.emitLeave('gex-heatmap');
+    latestDataRef.current.crosshairSync?.clearTime('opt-gex-heatmap-chart');
+  }, []);
 
   const option = useMemo<EChartsCoreOption>(() => {
     if (!matrix.hasExposureData || matrix.expirations.length === 0 || matrix.strikes.length === 0) {
@@ -221,10 +414,17 @@ export const GexHeatmapPanel: React.FC<GexHeatmapPanelProps> = ({
       return val >= 0 ? t.pos : t.neg;
     };
 
-    const strikeBarData = matrix.strikes.map((s) => ({
+    const linkedStrikeIdx = findNearestStrikeIndex(
+      matrix.strikes.map((s) => s.strike),
+      linkedStrike,
+    );
+
+    const strikeBarData = matrix.strikes.map((s, idx) => ({
       value: Number(s.metricTotal.toFixed(3)),
       itemStyle: {
         color: barColorForValue(s.metricTotal),
+        borderColor: idx === linkedStrikeIdx ? t.accentPrimary : 'transparent',
+        borderWidth: idx === linkedStrikeIdx ? 1.5 : 0,
         borderRadius: s.metricTotal >= 0 ? [0, 1, 1, 0] : [1, 0, 0, 1],
       },
     }));
@@ -289,89 +489,26 @@ export const GexHeatmapPanel: React.FC<GexHeatmapPanelProps> = ({
       1e-3,
     );
 
-    const buildTooltipHtml = (params: unknown): string => {
-      const p = params as { seriesId?: string; dataIndex?: number; value?: unknown };
-      const hdrStyle = `font-size:10px;text-transform:uppercase;letter-spacing:0.06em;color:${t.textMuted};padding-bottom:5px;margin-bottom:5px;border-bottom:1px solid ${t.borderSubtle};display:flex;justify-content:space-between;gap:12px;white-space:nowrap;`;
-      const row = (lbl: string, val: string, color?: string) =>
-        `<div style="display:flex;align-items:center;justify-content:space-between;gap:16px;line-height:1.55;">` +
-        `<span style="font-size:10px;color:${t.textSecondary};white-space:nowrap;">${escapeHtml(lbl)}</span>` +
-        `<span style="font-family:${TERMINAL_MONO_STACK};font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;color:${color ?? t.textPrimary};white-space:nowrap;">${escapeHtml(val)}</span>` +
-        `</div>`;
-      const wrap = (inner: string) =>
-        `<div style="background:${t.bgElevated};border:1px solid ${t.borderStrong};border-radius:3px;padding:8px 10px;box-shadow:0 8px 24px rgba(0,0,0,${theme === 'dark' ? '0.48' : '0.16'});font-family:${TERMINAL_MONO_STACK};min-width:190px;">${inner}</div>`;
-
-      if (p.seriesId === 'gex-hm-main' && Array.isArray(p.value)) {
-        const expIdx = Number(p.value[0]);
-        const sIdx = Number(p.value[1]);
-        const cell = matrix.cellLookup.get(`${expIdx}:${sIdx}`);
-        const expInfo = matrix.expirations[expIdx];
-        const sInfo = matrix.strikes[sIdx];
-        if (!cell || !expInfo || !sInfo) return '';
-        const badge = cell.isKingNode
-          ? `<span style="color:${t.accentPrimary};font-weight:700;">★ KING NODE</span>`
-          : `${sInfo.moneynessPct >= 0 ? '+' : ''}${sInfo.moneynessPct.toFixed(1)}% vs spot`;
-        const wLabel = weight === 'volume' ? 'Volume' : 'OI';
-        return wrap(
-          `<div style="${hdrStyle}"><span>${escapeHtml(expInfo.label)} · K=${escapeHtml(sInfo.label)}</span><span>${badge}</span></div>` +
-            row(`Net Dealer ${greekMeta.code}`, fmtSignedM(cell.netGEX), cell.netGEX >= 0 ? t.pos : t.neg) +
-            row(`Call Dealer ${greekMeta.code}`, fmtSignedM(cell.callGEX), t.pos) +
-            row(`Put Dealer ${greekMeta.code}`, fmtSignedM(cell.putGEX), t.neg) +
-            row(`Gross |${greekMeta.code}| (${greekMeta.unit})`, fmtSignedM(cell.absGEX), t.accentPrimary) +
-            `<div style="height:1px;background:${t.borderSubtle};margin:4px 0;"></div>` +
-            row(`Call / Put ${wLabel}`, `${fmtCompact(weight === 'volume' ? cell.callVolume : cell.callOI)} / ${fmtCompact(weight === 'volume' ? cell.putVolume : cell.putOI)}`) +
-            row('Avg Implied Vol', cell.avgIV > 0 ? fmtPct(cell.avgIV, 1) : '—') +
-            `<div style="margin-top:5px;font-size:9px;color:${t.textMuted};">Click cell to set Primary Expiry</div>`,
-        );
-      }
-
-      if (p.seriesId === 'gex-hm-strike-bar' && typeof p.dataIndex === 'number') {
-        const s = matrix.strikes[p.dataIndex];
-        if (!s) return '';
-        const tag = s.isCallWall ? 'CALL WALL' : s.isPutWall ? 'PUT WALL' : s.isSpotNearest ? 'SPOT' : `${s.moneynessPct >= 0 ? '+' : ''}${s.moneynessPct.toFixed(1)}%`;
-        return wrap(
-          `<div style="${hdrStyle}"><span>Strike K=${escapeHtml(s.label)}</span><span style="color:${t.accentPrimary};">${tag}</span></div>` +
-            row(`Σ Net ${greekMeta.code}`, fmtSignedM(s.netGEX), s.netGEX >= 0 ? t.pos : t.neg) +
-            row(`Σ Call ${greekMeta.code}`, fmtSignedM(s.callGEX), t.pos) +
-            row(`Σ Put ${greekMeta.code}`, fmtSignedM(s.putGEX), t.neg) +
-            row(`Σ Gross |${greekMeta.code}|`, fmtSignedM(s.absGEX), t.accentPrimary) +
-            row('Cumulative Net', fmtSignedM(s.cumNetGEX)),
-        );
-      }
-
-      if (p.seriesId === 'gex-hm-exp-bar' && typeof p.dataIndex === 'number') {
-        const e = matrix.expirations[p.dataIndex];
-        if (!e) return '';
-        return wrap(
-          `<div style="${hdrStyle}"><span>${escapeHtml(e.label)}</span><span>${e.isSelected ? 'PRIMARY' : 'CLICK TO SET'}</span></div>` +
-            row(`Σ Net ${greekMeta.code}`, fmtSignedM(e.netGEX), e.netGEX >= 0 ? t.pos : t.neg) +
-            row(`Σ Call ${greekMeta.code}`, fmtSignedM(e.callGEX), t.pos) +
-            row(`Σ Put ${greekMeta.code}`, fmtSignedM(e.putGEX), t.neg) +
-            row(`Σ Gross |${greekMeta.code}|`, fmtSignedM(e.absGEX), t.accentPrimary),
-        );
-      }
-
-      return '';
-    };
-
     return {
       animation: false,
+      // Native ECharts tooltip disabled: hover-info card is persisted & patched in place via refs
       tooltip: {
-        trigger: 'item',
-        confine: true,
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        padding: 0,
-        extraCssText: 'box-shadow:none;',
-        formatter: buildTooltipHtml,
+        show: false,
       },
       // Grid 0: Main Strike × Expiry Heatmap
       // Grid 1: Right-hand Aggregate Strike GEX Profile (pixel-aligned rows)
       // Grid 2: Bottom Aggregate Expiry GEX Profile (pixel-aligned columns)
-      grid: [
-        { left: 78, right: '20.5%', top: 14, bottom: 126 },
-        { left: '80.5%', right: 16, top: 14, bottom: 126 },
-        { left: 78, right: '20.5%', bottom: 66, height: 46 },
-      ],
+      grid: isCompactWidth
+        ? [
+            { left: 66, right: '24%', top: 14, bottom: 126 },
+            { left: '77.5%', right: 12, top: 14, bottom: 126 },
+            { left: 66, right: '24%', bottom: 66, height: 46 },
+          ]
+        : [
+            { left: 78, right: '20.5%', top: 14, bottom: 126 },
+            { left: '80.5%', right: 16, top: 14, bottom: 126 },
+            { left: 78, right: '20.5%', bottom: 66, height: 46 },
+          ],
       dataZoom: [
         {
           type: 'inside',
@@ -452,10 +589,11 @@ export const GexHeatmapPanel: React.FC<GexHeatmapPanelProps> = ({
               const s = matrix.strikes[idx];
               if (!s) return _val;
               const tags: string[] = [];
+              if (idx === linkedStrikeIdx) tags.push('{lk|◆}');
               if (s.isCallWall) tags.push('{cw|CW}');
               if (s.isPutWall) tags.push('{pw|PW}');
               if (s.isSpotNearest) tags.push('{sp|●}');
-              return `${tags.length ? tags.join(' ') + ' ' : ''}{k|${s.label}}`;
+              return `${tags.length ? tags.join(' ') + ' ' : ''}{${idx === linkedStrikeIdx ? 'klk' : 'k'}|${s.label}}`;
             },
             rich: {
               k: {
@@ -463,6 +601,18 @@ export const GexHeatmapPanel: React.FC<GexHeatmapPanelProps> = ({
                 fontFamily: TERMINAL_MONO_STACK,
                 fontSize: 9.5,
                 fontWeight: 500,
+              },
+              klk: {
+                color: t.accentPrimary,
+                fontFamily: TERMINAL_MONO_STACK,
+                fontSize: 9.5,
+                fontWeight: 700,
+              },
+              lk: {
+                color: t.accentPrimary,
+                fontFamily: TERMINAL_MONO_STACK,
+                fontSize: 8.5,
+                fontWeight: 700,
               },
               cw: {
                 color: t.pos,
@@ -555,13 +705,48 @@ export const GexHeatmapPanel: React.FC<GexHeatmapPanelProps> = ({
           label: {
             show: shouldRenderCellLabels,
             fontFamily: TERMINAL_MONO_STACK,
-            fontSize: matrix.strikes.length > 24 ? 8.5 : 9.5,
+            fontSize: isCompactWidth ? 7.5 : matrix.strikes.length > 24 ? 8.5 : 9.5,
             formatter: (params: { value?: unknown }) => {
               if (!Array.isArray(params.value) || typeof params.value[2] !== 'number') return '';
               return formatGexCellLabel(params.value[2]);
             },
           },
         },
+        ...(linkedStrikeIdx >= 0 && matrix.expirations.length > 0
+          ? [
+              {
+                id: 'gex-hm-linked-strike',
+                type: 'custom',
+                xAxisIndex: 0,
+                yAxisIndex: 0,
+                silent: true,
+                z: 11,
+                tooltip: { show: false },
+                data: [[0, linkedStrikeIdx]],
+                renderItem: (
+                  params: unknown,
+                  api: {
+                    coord: (val: [number, number]) => [number, number];
+                    size?: (val: [number, number]) => [number, number];
+                  },
+                ) => {
+                  const cs = (params as { coordSys?: { x: number; width: number } })?.coordSys;
+                  if (!cs) return null;
+                  const yCenter = api.coord([0, linkedStrikeIdx])[1];
+                  const rowH = api.size ? Math.max(12, api.size([0, 1])[1]) : 18;
+                  return {
+                    type: 'rect',
+                    shape: { x: cs.x, y: yCenter - rowH / 2, width: cs.width, height: rowH },
+                    style: {
+                      fill: theme === 'dark' ? 'rgba(229, 160, 13, 0.08)' : 'rgba(180, 105, 14, 0.08)',
+                      stroke: t.accentPrimary,
+                      lineWidth: 1.5,
+                    },
+                  };
+                },
+              },
+            ]
+          : []),
         ...(spotRowLo >= 0 && matrix.expirations.length > 0
           ? [
               {
@@ -661,9 +846,9 @@ export const GexHeatmapPanel: React.FC<GexHeatmapPanelProps> = ({
         },
       ],
     };
-  }, [matrix, greekMeta, metric, weight, showValues, sqrtScale, t, theme]);
+  }, [matrix, metric, showValues, sqrtScale, t, theme, linkedStrike, isCompactWidth]);
 
-  const subtitleText = `${greekMeta.code} ($M ${greekMeta.unit}) · ${matrix.expirations.length} expiries · ${matrix.strikes.length} ${matrix.bucketed ? `buckets ($${matrix.bucketStep})` : 'strikes'} · click column to set Primary Expiry`;
+  const subtitleText = `${greekMeta.code} ($M ${greekMeta.unit}) · ${matrix.expirations.length} expiries · ${matrix.strikes.length} ${matrix.bucketed ? `buckets ($${matrix.bucketStep})` : 'strikes'} · click cell to pin strike & expiry`;
 
   const regimeColor =
     matrix.gammaRegime === 'LONG'
@@ -775,19 +960,38 @@ export const GexHeatmapPanel: React.FC<GexHeatmapPanelProps> = ({
         </div>
       </div>
 
-      <SyncedChart
-        option={option}
-        height={chartHeight}
-        theme={theme}
-        onChartReady={handleChartReady}
-        exportTitle={`${greekMeta.code} Strike Heatmap — ${options.symbol}`}
-        testId="opt-gex-heatmap-chart"
-        emptyMessage={
-          matrix.hasExposureData
-            ? undefined
-            : `No positive ${weight === 'volume' ? 'volume' : 'open interest'} gamma exposure found for ${options.symbol} within this range. Try switching to ${weight === 'volume' ? 'OI' : 'Vol'} or widening the strike filter.`
-        }
-      />
+      <div
+        ref={chartWrapRef}
+        className="relative w-full min-w-0"
+        onPointerEnter={handleWrapPointerEnter}
+        onPointerMove={handleWrapPointerMove}
+        onPointerLeave={handleWrapPointerLeave}
+      >
+        <SyncedChart
+          option={option}
+          height={chartHeight}
+          theme={theme}
+          syncGroup="master-sync"
+          syncTimeValues={expSyncValues}
+          syncXAxisIndices={HEATMAP_SYNC_X_AXES}
+          syncMaxGapMs={EXPIRY_SYNC_MAX_GAP_MS}
+          onSyncTimeHover={handleSyncTimeHover}
+          onSyncTimeClear={handleSyncTimeClear}
+          onChartReady={handleChartReady}
+          exportTitle={`${greekMeta.code} Strike Heatmap — ${options.symbol}`}
+          testId="opt-gex-heatmap-chart"
+          emptyMessage={
+            matrix.hasExposureData
+              ? undefined
+              : `No positive ${weight === 'volume' ? 'volume' : 'open interest'} gamma exposure found for ${options.symbol} within this range. Try switching to ${weight === 'volume' ? 'OI' : 'Vol'} or widening the strike filter.`
+          }
+        />
+        <PersistentHoverCard
+          ref={hoverCardRef}
+          containerRef={chartWrapRef}
+          testId="gex-heatmap-hover-card"
+        />
+      </div>
     </Panel>
   );
 };

@@ -9,8 +9,8 @@ import {
 
 test('SyncedChart exports master-sync constant and valid dual themes', () => {
   assert.equal(MASTER_SYNC_GROUP, 'master-sync');
-  assert.equal(ECHARTS_THEME_NAMES.dark, 'meridian-dark');
-  assert.equal(ECHARTS_THEME_NAMES.light, 'meridian-light');
+  assert.equal(ECHARTS_THEME_NAMES.dark, 'aleph-dark');
+  assert.equal(ECHARTS_THEME_NAMES.light, 'aleph-light');
 
   assert.equal(TERMINAL_ECHARTS_THEMES.dark.color[0], '#f59e0b');
   assert.equal(TERMINAL_ECHARTS_THEMES.light.color[0], '#b45309');

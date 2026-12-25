@@ -156,7 +156,7 @@ function makeDiag(message: string, line: number, column: number, token: string, 
 }
 
 /**
- * Pure TypeScript lexer for Meridian formula language. Zero eval or dynamic code execution.
+ * Pure TypeScript lexer for Aleph formula language. Zero eval or dynamic code execution.
  */
 export function tokenizeFormula(input: string): { ok: true; tokens: ScriptToken[] } | { ok: false; error: ScriptDiagnostic } {
   const tokens: ScriptToken[] = [];

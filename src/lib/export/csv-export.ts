@@ -78,7 +78,7 @@ export function buildCsv(options: BuildCsvOptions): string {
   const lines: string[] = [];
   if (includeMetadataHeader && metadata) {
     const ts = metadata.generatedAt || new Date().toISOString();
-    lines.push(`# Meridian Quant Terminal Export — ${escapeCsvCell(metadata.symbol)} [${metadata.workspace}]`);
+    lines.push(`# Aleph Export — ${escapeCsvCell(metadata.symbol)} [${metadata.workspace}]`);
     lines.push(`# Range: ${metadata.range} | Interval: ${metadata.interval} | Benchmark: ${metadata.benchmark}`);
     lines.push(`# Conditioning: ${metadata.conditioning}`);
     lines.push(`# Generated UTC: ${ts} | Methodology: RFC-4180 UTF-8 | Non-finite values emitted blank`);
@@ -591,13 +591,13 @@ export function buildWorkspaceCsv(
   });
 
   return {
-    filename: `meridian_${symSafe}_${workspace.toLowerCase()}_${dateStamp}.csv`,
+    filename: `aleph_${symSafe}_${workspace.toLowerCase()}_${dateStamp}.csv`,
     csv,
     rowCount: rows.length,
   };
 }
 
-export interface MeridianJsonSnapshot {
+export interface AlephJsonSnapshot {
   version: 1;
   exportedAt: string;
   symbol: string;
@@ -670,7 +670,7 @@ export function isValidPortfolioPosition(raw: unknown): raw is PortfolioPosition
   return false;
 }
 
-export function buildJsonSnapshot(state: QuantStoreState): MeridianJsonSnapshot {
+export function buildJsonSnapshot(state: QuantStoreState): AlephJsonSnapshot {
   return {
     version: 1,
     exportedAt: new Date().toISOString(),
@@ -712,7 +712,7 @@ export function buildJsonSnapshot(state: QuantStoreState): MeridianJsonSnapshot 
 }
 
 export function parseAndValidateJsonSnapshot(rawJson: string): {
-  snapshot: Partial<MeridianJsonSnapshot> | null;
+  snapshot: Partial<AlephJsonSnapshot> | null;
   error: string | null;
 } {
   let parsed: unknown;
@@ -729,7 +729,7 @@ export function parseAndValidateJsonSnapshot(rawJson: string): {
     return { snapshot: null, error: `Unsupported snapshot version (${String(obj.version)}).` };
   }
 
-  const out: Partial<MeridianJsonSnapshot> = { version: 1 };
+  const out: Partial<AlephJsonSnapshot> = { version: 1 };
 
   if (typeof obj.symbol === 'string' && SYMBOL_SAFE_RE.test(obj.symbol.trim().toUpperCase())) {
     out.symbol = obj.symbol.trim().toUpperCase();

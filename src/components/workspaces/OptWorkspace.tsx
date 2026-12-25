@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { EChartsCoreOption } from 'echarts';
+import type { ECharts, EChartsCoreOption } from 'echarts';
 import { EquationItem, HistoryResponse, OptionsResponse, ThemeMode } from '../../lib/quant/types';
 import {
   computeBreedenLitzenbergerRND,
@@ -18,6 +18,7 @@ import { GexHeatmapPanel } from '../options/GexHeatmapPanel';
 import { GexProfilePanel } from '../options/GexProfilePanel';
 import { OptionsChainPanel } from '../options/OptionsChainPanel';
 import { StrategyBuilderPanel } from '../options/StrategyBuilderPanel';
+import { createStrikeSyncBus, findNearestStrikeIndex } from '../options/strikeLink';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
 import { TerminalSkeleton } from '../ui/TerminalSkeleton';
 import { fmtCompact, fmtNum, fmtPct, fmtPrice } from '../../lib/format';
@@ -52,8 +53,59 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
   const [showCallsSmile, setShowCallsSmile] = useState(true);
   const [showPutsSmile, setShowPutsSmile] = useState(true);
   const [strategyLegs, setStrategyLegs] = useState<StrategyLeg[]>([]);
+  const [linkedStrike, setLinkedStrike] = useState<number | null>(null);
   const initializedSymbolRef = useRef<string | null>(null);
+  const smileChartRef = useRef<ECharts | null>(null);
+  const rndChartRef = useRef<ECharts | null>(null);
+  const smileStrikesRef = useRef<number[]>([]);
+  const rndStrikesRef = useRef<number[]>([]);
+  const strikeSyncBus = useMemo(() => createStrikeSyncBus(), []);
   const quantContext = useQuantStore((s) => s.quantContext);
+
+  const handleSelectStrike = useCallback((strike: number) => {
+    setLinkedStrike((prev) => (prev !== null && Math.abs(prev - strike) < 1e-6 ? null : strike));
+  }, []);
+
+  useEffect(() => {
+    if (linkedStrike === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLinkedStrike(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [linkedStrike]);
+
+  // Subscribe Smile & RND charts to cross-chart strike crosshair bus (zero React re-renders)
+  useEffect(() => {
+    return strikeSyncBus.subscribe((evt) => {
+      if (evt.sourceId !== 'opt-smile') {
+        const sInst = smileChartRef.current;
+        if (sInst && !sInst.isDisposed()) {
+          if (evt.strike === null) {
+            sInst.dispatchAction({ type: 'hideTip' });
+          } else {
+            const idx = findNearestStrikeIndex(smileStrikesRef.current, evt.strike);
+            if (idx >= 0) {
+              sInst.dispatchAction({ type: 'updateAxisPointer', xAxisIndex: 0, value: idx });
+            }
+          }
+        }
+      }
+      if (evt.sourceId !== 'opt-rnd') {
+        const rInst = rndChartRef.current;
+        if (rInst && !rInst.isDisposed()) {
+          if (evt.strike === null) {
+            rInst.dispatchAction({ type: 'hideTip' });
+          } else {
+            const idx = findNearestStrikeIndex(rndStrikesRef.current, evt.strike);
+            if (idx >= 0) {
+              rInst.dispatchAction({ type: 'updateAxisPointer', xAxisIndex: 0, value: idx });
+            }
+          }
+        }
+      }
+    });
+  }, [strikeSyncBus]);
 
   const t = TERMINAL_TOKENS[theme];
   const xDefaults = useMemo(() => getTerminalXAxisDefaults(theme), [theme]);
@@ -63,10 +115,12 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
     if (!options || !options.hasOptions) {
       initializedSymbolRef.current = null;
       setStrategyLegs([]);
+      setLinkedStrike(null);
       return;
     }
     if (initializedSymbolRef.current === options.symbol) return;
     initializedSymbolRef.current = options.symbol;
+    setLinkedStrike(null);
     setStrategyLegs(
       buildPresetLegs(
         'iron_condor',
@@ -173,6 +227,31 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
       for (const pt of ch.puts) if (pt.strike >= analysis.spot * 0.7 && pt.strike <= analysis.spot * 1.3 && pt.impliedVolatility > 0.02) allStrikes.add(pt.strike);
     }
     const strikeList = Array.from(allStrikes).sort((a, b) => a - b);
+    smileStrikesRef.current = strikeList;
+    const smileLinkedIdx = findNearestStrikeIndex(strikeList, linkedStrike);
+    const linkedMarkLine =
+      smileLinkedIdx >= 0
+        ? {
+            silent: true,
+            symbol: 'none',
+            animation: false,
+            lineStyle: { color: t.accentPrimary, width: 1.4, type: 'dashed' },
+            label: {
+              show: true,
+              position: 'insideEndTop',
+              align: 'right',
+              distance: 4,
+              color: t.accentPrimary,
+              fontFamily: TERMINAL_MONO_STACK,
+              fontSize: 9,
+              backgroundColor: t.bgElevated,
+              padding: [1, 3],
+              borderRadius: 2,
+              formatter: () => `K $${fmtNum(strikeList[smileLinkedIdx], strikeList[smileLinkedIdx] % 1 === 0 ? 0 : 1)}`,
+            },
+            data: [{ xAxis: smileLinkedIdx }],
+          }
+        : undefined;
 
     const series: Record<string, unknown>[] = [];
     activeExps.forEach((e, idx) => {
@@ -189,6 +268,7 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
           showSymbol: idx === 0,
           symbolSize: 3,
           lineStyle: { color: col, width: idx === 0 ? 1.8 : 1.2 },
+          ...(series.length === 0 && linkedMarkLine ? { markLine: linkedMarkLine } : {}),
         });
       }
       if (showPutsSmile) {
@@ -200,6 +280,7 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
           connectNulls: true,
           showSymbol: false,
           lineStyle: { color: col, width: 1.2, type: 'dashed' },
+          ...(series.length === 0 && linkedMarkLine ? { markLine: linkedMarkLine } : {}),
         });
       }
     });
@@ -230,7 +311,7 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
       },
       series,
     };
-  }, [activeExps, options, analysis, showCallsSmile, showPutsSmile, t, xDefaults, yRight, theme]);
+  }, [activeExps, options, analysis, showCallsSmile, showPutsSmile, t, xDefaults, yRight, theme, linkedStrike]);
 
   const termOption = useMemo<EChartsCoreOption>(() => {
     if (!analysis) return {};
@@ -294,6 +375,8 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
     const xStrikes = useFiltered ? strikes : analysis.rnd.strikes;
     const yPdf = useFiltered ? density : analysis.rnd.density.map((d) => Number(d.toFixed(5)));
     const yBench = useFiltered ? benchmark : analysis.rnd.lognormalBenchmark.map((d) => Number(d.toFixed(5)));
+    rndStrikesRef.current = xStrikes;
+    const rndLinkedIdx = findNearestStrikeIndex(xStrikes, linkedStrike);
     return {
       animation: false,
       legend: { top: 2, left: 10, right: 56, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
@@ -317,6 +400,30 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
           showSymbol: false,
           lineStyle: { color: t.series[3], width: 1.65 },
           areaStyle: { color: theme === 'dark' ? 'rgba(34, 184, 207, 0.16)' : 'rgba(14, 116, 144, 0.14)' },
+          ...(rndLinkedIdx >= 0
+            ? {
+                markLine: {
+                  silent: true,
+                  symbol: 'none',
+                  animation: false,
+                  lineStyle: { color: t.accentPrimary, width: 1.4, type: 'dashed' },
+                  label: {
+                    show: true,
+                    position: 'insideEndTop',
+                    align: 'right',
+                    distance: 4,
+                    color: t.accentPrimary,
+                    fontFamily: TERMINAL_MONO_STACK,
+                    fontSize: 9,
+                    backgroundColor: t.bgElevated,
+                    padding: [1, 3],
+                    borderRadius: 2,
+                    formatter: () => `K $${fmtNum(xStrikes[rndLinkedIdx], xStrikes[rndLinkedIdx] % 1 === 0 ? 0 : 1)}`,
+                  },
+                  data: [{ xAxis: rndLinkedIdx }],
+                },
+              }
+            : {}),
         },
         {
           name: 'Lognormal Benchmark',
@@ -327,7 +434,52 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
         },
       ],
     };
-  }, [analysis, t, xDefaults, yRight, theme]);
+  }, [analysis, t, xDefaults, yRight, theme, linkedStrike]);
+
+  const handleSmileReady = useCallback((inst: ECharts) => {
+    smileChartRef.current = inst;
+    inst.off('updateAxisPointer');
+    inst.on('updateAxisPointer', (evt: unknown) => {
+      const idx = (evt as { axesInfo?: { value?: number }[] })?.axesInfo?.[0]?.value;
+      if (typeof idx === 'number' && smileStrikesRef.current[idx] !== undefined) {
+        strikeSyncBus.emitHover('opt-smile', smileStrikesRef.current[idx]);
+      }
+    });
+    inst.off('click');
+    inst.on('click', (params: unknown) => {
+      const idx = (params as { dataIndex?: number })?.dataIndex;
+      if (typeof idx === 'number' && smileStrikesRef.current[idx] !== undefined) {
+        handleSelectStrike(smileStrikesRef.current[idx]);
+      }
+    });
+    inst.off('globalout');
+    inst.on('globalout', () => strikeSyncBus.emitLeave('opt-smile'));
+  }, [strikeSyncBus, handleSelectStrike]);
+
+  const handleRndReady = useCallback((inst: ECharts) => {
+    rndChartRef.current = inst;
+    inst.off('updateAxisPointer');
+    inst.on('updateAxisPointer', (evt: unknown) => {
+      const idx = (evt as { axesInfo?: { value?: number }[] })?.axesInfo?.[0]?.value;
+      if (typeof idx === 'number' && rndStrikesRef.current[idx] !== undefined) {
+        strikeSyncBus.emitHover('opt-rnd', rndStrikesRef.current[idx]);
+      }
+    });
+    inst.off('click');
+    inst.on('click', (params: unknown) => {
+      const idx = (params as { dataIndex?: number })?.dataIndex;
+      if (typeof idx === 'number' && rndStrikesRef.current[idx] !== undefined) {
+        handleSelectStrike(rndStrikesRef.current[idx]);
+      }
+    });
+    inst.off('globalout');
+    inst.on('globalout', () => strikeSyncBus.emitLeave('opt-rnd'));
+  }, [strikeSyncBus, handleSelectStrike]);
+
+  const termSyncValues = useMemo(
+    () => (analysis?.term ?? []).map((pt) => pt.exp),
+    [analysis?.term],
+  );
 
   if (optionsLoading) {
     return <TerminalSkeleton label={`Loading options surface for ${history.meta.symbol}`} />;
@@ -350,7 +502,7 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
                   key={sym}
                   type="button"
                   onClick={() => onJumpSymbol(sym)}
-                  className="num h-[26px] rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] px-3 font-mono text-[10px] font-semibold text-[var(--accent-primary)] transition-colors hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer"
+                  className="num h-[26px] rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] px-3 font-mono text-[10px] font-semibold text-[var(--accent-primary)] transition-colors hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] cursor-pointer"
                 >
                   Jump to {sym}
                 </button>
@@ -465,25 +617,45 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
               </ToggleChip>
             ))}
           </div>
-          <DataBadge status={options.provenance} detail={`r=${fmtPct(options.riskFreeRate, 2)}`} />
+          <div className="flex items-center gap-2">
+            {linkedStrike !== null && (
+              <button
+                type="button"
+                data-testid="opt-linked-strike-chip"
+                onClick={() => setLinkedStrike(null)}
+                title="Clear linked strike across OPT charts (Esc)"
+                className="inline-flex h-[22px] items-center gap-1.5 rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] transition-colors cursor-pointer"
+              >
+                <span>◆ K ${fmtNum(linkedStrike, linkedStrike % 1 === 0 ? 0 : 1)}</span>
+                <span aria-hidden="true">×</span>
+              </button>
+            )}
+            <DataBadge status={options.provenance} detail={`r=${fmtPct(options.riskFreeRate, 2)}`} />
+          </div>
         </div>
 
         <GexHeatmapPanel
           options={options}
           theme={theme}
           onExpirationChange={onExpirationChange}
+          linkedStrike={linkedStrike}
+          onSelectStrike={handleSelectStrike}
+          strikeSyncBus={strikeSyncBus}
         />
 
         <GexProfilePanel
           options={options}
           theme={theme}
+          linkedStrike={linkedStrike}
+          onSelectStrike={handleSelectStrike}
+          strikeSyncBus={strikeSyncBus}
         />
 
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-px bg-[var(--bg-seam)]">
           <Panel
             title="Volatility Smile & Moneyness"
             subtitle="Call (solid) vs. Put (dashed) IV across strikes"
-            className="xl:col-span-8"
+            className="lg:col-span-8"
             noPad
             actions={
               <>
@@ -492,15 +664,22 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
               </>
             }
           >
-            <SyncedChart option={smileOption} height={340} testId="opt-smile-chart" />
+            <SyncedChart option={smileOption} height={340} onChartReady={handleSmileReady} testId="opt-smile-chart" />
           </Panel>
           <Panel
             title="ATM IV Term Structure"
             subtitle="Dashed amber line = 21d Realized Volatility"
-            className="xl:col-span-4"
+            className="lg:col-span-4"
             noPad
           >
-            <SyncedChart option={termOption} height={340} testId="opt-term-chart" />
+            <SyncedChart
+              option={termOption}
+              height={340}
+              syncGroup="master-sync"
+              syncTimeValues={termSyncValues}
+              syncMaxGapMs={45 * 86_400_000}
+              testId="opt-term-chart"
+            />
           </Panel>
         </div>
 
@@ -509,12 +688,14 @@ export const OptWorkspace: React.FC<OptWorkspaceProps> = ({
           subtitle={`1σ: [${fmtNum(analysis.rnd.band1Sigma[0], 1)}, ${fmtNum(analysis.rnd.band1Sigma[1], 1)}] · 2σ: [${fmtNum(analysis.rnd.band2Sigma[0], 1)}, ${fmtNum(analysis.rnd.band2Sigma[1], 1)}]`}
           noPad
         >
-          <SyncedChart option={rndOption} height={290} testId="opt-rnd-chart" />
+          <SyncedChart option={rndOption} height={290} onChartReady={handleRndReady} testId="opt-rnd-chart" />
         </Panel>
 
         <OptionsChainPanel
           options={options}
           maxPain={analysis.levels.maxPain}
+          linkedStrike={linkedStrike}
+          onSelectStrike={handleSelectStrike}
           onExpirationChange={onExpirationChange}
           onAddLeg={handleAddStrategyLeg}
         />

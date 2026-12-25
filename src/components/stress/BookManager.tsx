@@ -122,7 +122,7 @@ export const BookManager: React.FC<BookManagerProps> = ({
               type="button"
               onClick={onAddActiveTicker}
               disabled={!activeSymbolPrice || activeSymbolPrice <= 0}
-              className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--series-4)]/50 bg-[var(--accent-cyan-soft)] px-2 text-[10px] font-mono font-medium text-[var(--series-4)] hover:bg-[var(--series-4)] hover:text-[#08090B] disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--series-4)]/50 bg-[var(--accent-cyan-soft)] px-2 text-[10px] font-mono font-medium text-[var(--series-4)] hover:bg-[var(--series-4)] hover:text-[var(--text-on-accent)] disabled:opacity-40 cursor-pointer transition-colors whitespace-nowrap"
             >
               <Briefcase className="h-3 w-3" />
               Add {activeSymbol}
@@ -160,7 +160,7 @@ export const BookManager: React.FC<BookManagerProps> = ({
                 title={pr.desc}
                 className={`h-[22px] rounded-[2px] border px-2 font-mono text-[10px] cursor-pointer transition-colors ${
                   activePresetId === pr.id
-                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[#08090B] font-semibold'
+                    ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--text-on-accent)] font-semibold'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -412,7 +412,7 @@ export const BookManager: React.FC<BookManagerProps> = ({
               )}
               <button
                 type="submit"
-                className="inline-flex items-center gap-1 h-6 rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2.5 text-[10px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer transition-colors"
+                className="inline-flex items-center gap-1 h-6 rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2.5 text-[10px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] cursor-pointer transition-colors"
               >
                 <Plus className="h-3 w-3" /> Add Position
               </button>

@@ -829,7 +829,7 @@ export const CopilotDrawer: React.FC = () => {
               onClick={() => void sendMessage(input)}
               disabled={!input.trim()}
               aria-label="Send message"
-              className="h-8 px-2.5 border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] disabled:opacity-40 font-mono text-[10px] font-semibold uppercase inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+              className="h-8 px-2.5 border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] disabled:opacity-40 font-mono text-[10px] font-semibold uppercase inline-flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
             >
               <Send className="h-3 w-3" />
             </button>

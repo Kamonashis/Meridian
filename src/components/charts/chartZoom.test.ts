@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {
   applyZoomStepToState,
   buildZoomEnhancedOption,
+  computeScaledWindow,
   extractZoomStateFromOption,
   groupAxisIndicesByGrid,
   isCartesianOption,
   isZoomStateActive,
+  wheelDeltaToZoomFactor,
 } from './chartZoom';
 
 test('isCartesianOption distinguishes cartesian from non-cartesian options', () => {
@@ -47,6 +49,30 @@ test('buildZoomEnhancedOption adds horizontal and vertical inside zoom with uniq
   assert.equal(dz[1].orient, 'vertical');
   assert.equal(dz[1].filterMode, 'none');
   assert.ok(String(dz[1].id).includes('stat-hist-chart'));
+  assert.deepEqual(res.xInsideZoomIds, [String(dz[0].id)]);
+});
+
+test('buildZoomEnhancedOption disables native X wheel zoom when anchorLatestOnWheel is enabled', () => {
+  const base = {
+    xAxis: { type: 'category', data: ['a', 'b', 'c'] },
+    yAxis: { type: 'value' },
+    series: [{ type: 'line', data: [1, 2, 3] }],
+  };
+
+  const res = buildZoomEnhancedOption(base, {
+    chartId: 'anchored-chart',
+    zoomMode: 'xy',
+    savedZoom: {},
+    theme: 'dark',
+    showSliders: false,
+    anchorLatestOnWheel: true,
+  });
+
+  const dz = (res.option as { dataZoom: Record<string, unknown>[] }).dataZoom;
+  assert.equal(dz[0].zoomOnMouseWheel, false);
+  assert.equal(dz[0].moveOnMouseMove, true);
+  assert.equal(dz[1].zoomOnMouseWheel, true);
+  assert.equal(res.xInsideZoomIds.length, 1);
 });
 
 test('buildZoomEnhancedOption preserves zoomed X and Y bounds when incoming option resets to 0..100', () => {
@@ -116,12 +142,17 @@ test('buildZoomEnhancedOption honors zoomMode X / Y / XY locks', () => {
   assert.equal(dzY[1].zoomOnMouseWheel, true);
 });
 
-test('applyZoomStepToState zooms smoothly and extractZoomStateFromOption round-trips', () => {
+test('applyZoomStepToState anchors X zoom to latest point (100) while keeping Y centered', () => {
   let state = applyZoomStepToState({}, 1, 2, 'xy', 'in');
   assert.equal(isZoomStateActive(state), true);
-  assert.ok(state['x:0'].start! > 10 && state['x:0'].end! < 90);
+  assert.equal(state['x:0'].start, 32);
+  assert.equal(state['x:0'].end, 100);
   assert.ok(state['y:0'].start! > 10 && state['y:0'].end! < 90);
   assert.ok(state['y:1'].start! > 10 && state['y:1'].end! < 90);
+
+  state = applyZoomStepToState(state, 1, 2, 'xy', 'in');
+  assert.equal(state['x:0'].end, 100);
+  assert.ok(state['x:0'].start! > 50);
 
   const extracted = extractZoomStateFromOption([
     { id: 'mq_x_in_abc_g0', start: 20, end: 80 },
@@ -135,6 +166,27 @@ test('applyZoomStepToState zooms smoothly and extractZoomStateFromOption round-t
   });
 
   state = applyZoomStepToState(state, 1, 2, 'xy', 'out');
+  state = applyZoomStepToState(state, 1, 2, 'xy', 'out');
   assert.equal(state['x:0'].start, 0);
   assert.equal(state['x:0'].end, 100);
+});
+
+test('computeScaledWindow with end anchor preserves right edge and clamps cleanly', () => {
+  const zoomedIn = computeScaledWindow({ start: 20, end: 80 }, 0.5, 'end');
+  assert.deepEqual(zoomedIn, { start: 50, end: 80 });
+
+  const zoomedOutClamped = computeScaledWindow({ start: 10, end: 60 }, 1.6, 'end');
+  assert.equal(zoomedOutClamped.start, 0);
+  assert.equal(zoomedOutClamped.end, 80);
+
+  const snapLiveEdge = computeScaledWindow({ start: 20, end: 99.8 }, 0.5, 'end');
+  assert.equal(snapLiveEdge.end, 100);
+  assert.equal(snapLiveEdge.start, 60.1);
+});
+
+test('wheelDeltaToZoomFactor zooms in on negative deltaY and out on positive deltaY', () => {
+  assert.ok(wheelDeltaToZoomFactor(-100) < 1);
+  assert.ok(wheelDeltaToZoomFactor(100) > 1);
+  assert.equal(wheelDeltaToZoomFactor(0), 1);
+  assert.equal(wheelDeltaToZoomFactor(-6, 1), wheelDeltaToZoomFactor(-96, 0));
 });

@@ -75,7 +75,7 @@ test('CSV RFC-4180 escaping blanks non-finite numbers and neutralizes formula in
       generatedAt: '2026-12-21T00:00:00Z',
     },
   });
-  assert.ok(csv.startsWith('\uFEFF# Meridian Quant Terminal'));
+  assert.ok(csv.startsWith('\uFEFF# Aleph'));
   assert.ok(csv.includes('2026-12-20,,"a,b"'));
   assert.ok(!csv.includes('NaN'));
 });

@@ -470,7 +470,7 @@ export const SynthWorkspace: React.FC<SynthWorkspaceProps> = ({ history, theme, 
             type="button"
             disabled={panes.length >= 4}
             onClick={addPane}
-            className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] disabled:opacity-40 cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] disabled:opacity-40 cursor-pointer transition-colors"
           >
             <Plus className="h-3 w-3" /> Add Pane ({panes.length}/4)
           </button>

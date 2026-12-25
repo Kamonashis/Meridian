@@ -11,11 +11,14 @@ import {
   StressApiResponse,
 } from './lib/quant/types';
 import { recordApiCacheHeader } from './lib/diagnostics';
+import { MACRO_ASSET_SYMBOLS } from './lib/quant/macro-correlation';
 import { useQuantStore } from './providers/QuantStoreProvider';
 import { useLiveTicks } from './hooks/useLiveTicks';
 import { CommandBar } from './components/terminal/CommandBar';
 import { WorkspaceNav } from './components/terminal/WorkspaceNav';
 import { ConditioningRibbon } from './components/terminal/ConditioningRibbon';
+import { FlowRibbon } from './components/terminal/FlowRibbon';
+import { setActiveZoomScope } from './components/charts/zoomPersistence';
 import { KeyboardShortcuts } from './components/terminal/KeyboardShortcuts';
 import { CommandPalette } from './components/terminal/CommandPalette';
 import { WatchlistRail } from './components/terminal/WatchlistRail';
@@ -213,6 +216,11 @@ export default function App() {
     }
   }, [symbol, workspace, range, interval]);
 
+  // Preserve chart zoom windows across ticker switches; clear them only when timeframe/interval changes
+  useEffect(() => {
+    setActiveZoomScope(`${interval}|${range}`);
+  }, [interval, range]);
+
   // Fetch historical OHLCV
   useEffect(() => {
     const controller = new AbortController();
@@ -316,7 +324,7 @@ export default function App() {
   }, [symbol, selectedExp, reloadNonce]);
 
   // Fetch multi-asset basket when XASSET workspace is active
-  const peersKey = Array.from(new Set([benchmark, ...peers])).join(',');
+  const peersKey = Array.from(new Set([benchmark, ...peers, ...MACRO_ASSET_SYMBOLS])).join(',');
   useEffect(() => {
     if (workspace !== 'XASSET') return;
     const controller = new AbortController();
@@ -558,12 +566,14 @@ export default function App() {
         onToggleLiveStream={toggleLiveStream}
       />
 
-      <WorkspaceNav active={workspace} onChange={setWorkspace} />
+      <WorkspaceNav active={workspace} onChange={setWorkspace} orientation="horizontal" />
 
       <ConditioningRibbon />
 
-      <div className="flex-1 min-h-[calc(100vh-106px)] flex min-w-0">
-        <WatchlistRail />
+      <FlowRibbon />
+
+      <div className="flex-1 min-h-[calc(100vh-100px)] flex min-w-0">
+        <WorkspaceNav active={workspace} onChange={setWorkspace} orientation="vertical" />
 
         <main className="flex-1 min-w-0 flex flex-col">
         {workspace === 'STRESS' ? (
@@ -722,6 +732,8 @@ export default function App() {
         </main>
 
         <CopilotDrawer />
+
+        <WatchlistRail />
       </div>
 
       <KeyboardShortcuts />

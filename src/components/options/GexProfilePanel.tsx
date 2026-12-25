@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import type { EChartsCoreOption } from 'echarts';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ECharts, EChartsCoreOption } from 'echarts';
 import {
   buildGEXStrikeProfile,
   type GEXProfileScope,
@@ -10,16 +10,28 @@ import type { GEXRangeFilter, GEXWeightMode } from '../../lib/quant/gex-heatmap'
 import { OptionsResponse, ThemeMode } from '../../lib/quant/types';
 import { SyncedChart } from '../charts/SyncedChart';
 import { Panel, ToggleChip } from '../terminal/Panel';
-import { fmtCompact, fmtNum, fmtPrice } from '../../lib/format';
+import { fmtNum, fmtPrice } from '../../lib/format';
 import {
   TERMINAL_MONO_STACK,
   TERMINAL_TOKENS,
   getRightYAxisDefaults,
 } from '../../lib/charts/terminal-theme';
+import { buildProfileHoverPayload, fmtSignedM } from './gexHoverCard';
+import {
+  PersistentHoverCard,
+  type PersistentHoverCardHandle,
+} from './PersistentHoverCard';
+import {
+  findNearestStrikeIndex,
+  type StrikeSyncBus,
+} from './strikeLink';
 
 interface GexProfilePanelProps {
   options: OptionsResponse;
   theme: ThemeMode;
+  linkedStrike?: number | null;
+  onSelectStrike?: (strike: number) => void;
+  strikeSyncBus?: StrikeSyncBus;
 }
 
 const SCOPE_OPTIONS: { id: GEXProfileScope; label: string }[] = [
@@ -45,15 +57,6 @@ const RANGE_OPTIONS: { id: GEXRangeFilter; label: string }[] = [
   { id: 'all', label: 'All' },
 ];
 
-function fmtSignedM(val: number): string {
-  const sign = val > 0 ? '+' : val < 0 ? '−' : '';
-  const abs = Math.abs(val);
-  if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(2)}B`;
-  if (abs >= 100) return `${sign}$${abs.toFixed(0)}M`;
-  if (abs >= 10) return `${sign}$${abs.toFixed(1)}M`;
-  return `${sign}$${abs.toFixed(2)}M`;
-}
-
 function fmtCompactBarLabel(val: number): string {
   const abs = Math.abs(val);
   if (abs < 0.05) return '';
@@ -62,14 +65,6 @@ function fmtCompactBarLabel(val: number): string {
   if (abs >= 100) return `${sign}${Math.round(abs)}`;
   if (abs >= 10) return `${sign}${abs.toFixed(0)}`;
   return `${sign}${abs.toFixed(1)}`;
-}
-
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 function buildVerticalRefSeries(
@@ -142,7 +137,13 @@ function buildVerticalRefSeries(
   };
 }
 
-export const GexProfilePanel: React.FC<GexProfilePanelProps> = ({ options, theme }) => {
+export const GexProfilePanel: React.FC<GexProfilePanelProps> = ({
+  options,
+  theme,
+  linkedStrike = null,
+  onSelectStrike,
+  strikeSyncBus,
+}) => {
   const [scope, setScope] = useState<GEXProfileScope>('all');
   const [view, setView] = useState<GEXProfileView>('net');
   const [weight, setWeight] = useState<GEXWeightMode>('oi');
@@ -164,6 +165,132 @@ export const GexProfilePanel: React.FC<GexProfilePanelProps> = ({ options, theme
       }),
     [options, scope, weight, rangePct],
   );
+
+  const chartWrapRef = useRef<HTMLDivElement | null>(null);
+  const chartInstRef = useRef<ECharts | null>(null);
+  const syncedBarIdxRef = useRef<number>(-1);
+  const hoverCardRef = useRef<PersistentHoverCardHandle | null>(null);
+  const hoveredBarRef = useRef<number | null>(null);
+  const pointerPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const pointerInsideRef = useRef(false);
+  const latestRef = useRef({ profile, weight, theme, view, onSelectStrike, strikeSyncBus });
+  latestRef.current = { profile, weight, theme, view, onSelectStrike, strikeSyncBus };
+
+  // Subscribe to sibling strike hover events (zero React re-renders)
+  useEffect(() => {
+    if (!strikeSyncBus) return;
+    return strikeSyncBus.subscribe((evt) => {
+      if (evt.sourceId === 'gex-profile') return;
+      const inst = chartInstRef.current;
+      if (!inst || inst.isDisposed()) return;
+      const prevIdx = syncedBarIdxRef.current;
+      const activeSeriesId = latestRef.current.view === 'net' ? 'gex-prof-net' : 'gex-prof-call';
+      if (prevIdx >= 0) {
+        inst.dispatchAction({ type: 'downplay', seriesId: activeSeriesId, dataIndex: prevIdx });
+        syncedBarIdxRef.current = -1;
+      }
+      if (evt.strike === null) return;
+      const idx = findNearestStrikeIndex(
+        latestRef.current.profile.bars.map((b) => b.strike),
+        evt.strike,
+      );
+      if (idx >= 0) {
+        syncedBarIdxRef.current = idx;
+        inst.dispatchAction({ type: 'highlight', seriesId: activeSeriesId, dataIndex: idx });
+        inst.dispatchAction({ type: 'updateAxisPointer', xAxisIndex: 0, value: idx });
+      }
+    });
+  }, [strikeSyncBus]);
+
+  // Patch existing hover-info card DOM in place on WebSocket spot updates
+  useEffect(() => {
+    const idx = hoveredBarRef.current;
+    if (idx === null || !hoverCardRef.current) return;
+    if (!profile.hasData) {
+      hoveredBarRef.current = null;
+      hoverCardRef.current.hide();
+      return;
+    }
+    const payload = buildProfileHoverPayload(profile, idx, weight, theme);
+    if (payload) {
+      hoverCardRef.current.update(payload, theme);
+    } else {
+      hoveredBarRef.current = null;
+      hoverCardRef.current.hide();
+    }
+  }, [profile, weight, theme]);
+
+  const handleChartReady = useCallback((instance: ECharts) => {
+    chartInstRef.current = instance;
+    instance.off('click');
+    instance.on('click', (params: unknown) => {
+      const p = params as { dataIndex?: number };
+      if (typeof p.dataIndex !== 'number') return;
+      const bar = latestRef.current.profile.bars[p.dataIndex];
+      if (bar) latestRef.current.onSelectStrike?.(bar.strike);
+    });
+
+    const showFromEvent = (params: unknown) => {
+      const p = params as { dataIndex?: number; seriesId?: string; event?: { offsetX?: number; offsetY?: number; event?: MouseEvent } };
+      if (typeof p.dataIndex !== 'number') return;
+      hoveredBarRef.current = p.dataIndex;
+      const { profile: latestProf, weight: latestW, theme: latestT, strikeSyncBus: bus } = latestRef.current;
+      const bar = latestProf.bars[p.dataIndex];
+      if (bar) bus?.emitHover('gex-profile', bar.strike);
+      const payload = buildProfileHoverPayload(latestProf, p.dataIndex, latestW, latestT);
+      if (!payload) return;
+      let px = pointerPosRef.current.x;
+      let py = pointerPosRef.current.y;
+      if (p.event?.event && chartWrapRef.current) {
+        const rect = chartWrapRef.current.getBoundingClientRect();
+        px = p.event.event.clientX - rect.left;
+        py = p.event.event.clientY - rect.top;
+        pointerPosRef.current = { x: px, y: py };
+      } else if (typeof p.event?.offsetX === 'number' && typeof p.event?.offsetY === 'number') {
+        px = p.event.offsetX;
+        py = p.event.offsetY + 26;
+        pointerPosRef.current = { x: px, y: py };
+      }
+      hoverCardRef.current?.show(payload, px, py, latestT);
+    };
+
+    instance.off('mouseover');
+    instance.on('mouseover', showFromEvent);
+    instance.off('mousemove');
+    instance.on('mousemove', showFromEvent);
+    instance.off('globalout');
+    instance.on('globalout', () => {
+      // Ignore spurious globalout emitted by ECharts during WebSocket setOption redraws
+      if (pointerInsideRef.current) return;
+      hoveredBarRef.current = null;
+      hoverCardRef.current?.hide();
+      latestRef.current.strikeSyncBus?.emitLeave('gex-profile');
+    });
+  }, []);
+
+  const handleWrapPointerEnter = useCallback(() => {
+    pointerInsideRef.current = true;
+  }, []);
+
+  const handleWrapPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    pointerInsideRef.current = true;
+    const wrap = chartWrapRef.current;
+    if (!wrap) return;
+    const rect = wrap.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    pointerPosRef.current = { x: px, y: py };
+    if (hoveredBarRef.current !== null) {
+      hoverCardRef.current?.move(px, py);
+    }
+  }, []);
+
+  const handleWrapPointerLeave = useCallback(() => {
+    pointerInsideRef.current = false;
+    hoveredBarRef.current = null;
+    hoverCardRef.current?.hide();
+    latestRef.current.strikeSyncBus?.emitLeave('gex-profile');
+  }, []);
 
   const option = useMemo<EChartsCoreOption>(() => {
     if (!profile.hasData || profile.bars.length === 0) return {};
@@ -340,6 +467,25 @@ export const GexProfilePanel: React.FC<GexProfilePanelProps> = ({ options, theme
       );
     }
 
+    const linkedIdx = findNearestStrikeIndex(
+      profile.bars.map((b) => b.strike),
+      linkedStrike,
+    );
+    if (linkedIdx >= 0) {
+      const linkedBar = profile.bars[linkedIdx];
+      series.push(
+        buildVerticalRefSeries(
+          'gex-prof-linked-line',
+          { loIdx: linkedIdx, hiIdx: linkedIdx, frac: 0, price: linkedBar.strike },
+          `K ${fmtNum(linkedBar.strike, linkedBar.strike % 1 === 0 ? 0 : 1)}`,
+          t.accentPrimary,
+          theme === 'dark' ? '#08090B' : '#FFFFFF',
+          40,
+          linkedIdx > profile.bars.length / 2,
+        ),
+      );
+    }
+
     const fmtAxisM = (v: number) => {
       const abs = Math.abs(v);
       if (abs < 0.01) return '0';
@@ -347,44 +493,6 @@ export const GexProfilePanel: React.FC<GexProfilePanelProps> = ({ options, theme
       if (abs >= 1000) return `${sign}${(abs / 1000).toFixed(1)}B`;
       if (abs >= 100) return `${sign}${abs.toFixed(0)}M`;
       return `${sign}${abs.toFixed(1)}M`;
-    };
-
-    const tooltipFormatter = (rawParams: unknown) => {
-      const list = Array.isArray(rawParams) ? rawParams : [rawParams];
-      const first = list[0] as { dataIndex?: number } | undefined;
-      if (!first || typeof first.dataIndex !== 'number') return '';
-      const bar = profile.bars[first.dataIndex];
-      if (!bar) return '';
-
-      const tags: string[] = [];
-      if (bar.isCallWall) tags.push(`<span style="color:${t.pos};font-weight:700;">CW</span>`);
-      if (bar.isPutWall) tags.push(`<span style="color:${t.neg};font-weight:700;">PW</span>`);
-      if (bar.isSpotNearest) tags.push(`<span style="color:${t.accentPrimary};font-weight:700;">SPOT</span>`);
-
-      const row = (lbl: string, val: string, color?: string) =>
-        `<div style="display:flex;align-items:center;justify-content:space-between;gap:16px;line-height:1.55;">` +
-        `<span style="font-size:10px;color:${t.textSecondary};white-space:nowrap;">${escapeHtml(lbl)}</span>` +
-        `<span style="font-family:${TERMINAL_MONO_STACK};font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;color:${color ?? t.textPrimary};white-space:nowrap;">${escapeHtml(val)}</span>` +
-        `</div>`;
-
-      const wLbl = weight === 'volume' ? 'Volume' : 'OI';
-      const cCnt = weight === 'volume' ? bar.callVolume : bar.callOI;
-      const pCnt = weight === 'volume' ? bar.putVolume : bar.putOI;
-
-      return (
-        `<div style="background:${t.bgElevated};border:1px solid ${t.borderStrong};border-radius:3px;padding:8px 10px;box-shadow:0 8px 24px rgba(0,0,0,${theme === 'dark' ? '0.48' : '0.16'});font-family:${TERMINAL_MONO_STACK};min-width:196px;">` +
-        `<div style="display:flex;justify-content:space-between;gap:12px;font-size:10px;text-transform:uppercase;letter-spacing:0.06em;color:${t.textMuted};padding-bottom:5px;margin-bottom:5px;border-bottom:1px solid ${t.borderSubtle};">` +
-        `<span>Strike $${escapeHtml(bar.label)} (${bar.moneynessPct >= 0 ? '+' : ''}${bar.moneynessPct.toFixed(1)}%)</span>` +
-        `<span>${tags.join(' ')}</span>` +
-        `</div>` +
-        row('Net Dealer GEX', fmtSignedM(bar.netGEX), bar.netGEX >= 0 ? t.pos : t.neg) +
-        row('Call Dealer GEX', fmtSignedM(bar.callGEX), t.pos) +
-        row('Put Dealer GEX', fmtSignedM(bar.putGEX), t.neg) +
-        row('Cumulative Net GEX', fmtSignedM(bar.cumNetGEX)) +
-        `<div style="height:1px;background:${t.borderSubtle};margin:4px 0;"></div>` +
-        row(`Call / Put ${wLbl}`, `${fmtCompact(cCnt)} / ${fmtCompact(pCnt)}`) +
-        `</div>`
-      );
     };
 
     const yPad = barPeak * 1.18;
@@ -401,20 +509,9 @@ export const GexProfilePanel: React.FC<GexProfilePanelProps> = ({ options, theme
         itemGap: 14,
         selectedMode: true,
       },
+      // Native tooltip disabled: hover-info card persists & patches strictly in place via refs
       tooltip: {
-        trigger: 'axis',
-        axisPointer: {
-          type: 'shadow',
-          shadowStyle: {
-            color: theme === 'dark' ? 'rgba(236, 239, 244, 0.04)' : 'rgba(15, 18, 24, 0.04)',
-          },
-        },
-        confine: true,
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        padding: 0,
-        extraCssText: 'box-shadow:none;',
-        formatter: tooltipFormatter,
+        show: false,
       },
       grid: {
         left: 60,
@@ -485,7 +582,7 @@ export const GexProfilePanel: React.FC<GexProfilePanelProps> = ({ options, theme
       ],
       series,
     };
-  }, [profile, view, weight, showCumulative, showValues, t, yLeft, yRight, theme]);
+  }, [profile, view, showCumulative, showValues, t, yLeft, yRight, theme, linkedStrike]);
 
   const regimeColor =
     profile.gammaRegime === 'LONG'
@@ -590,18 +687,32 @@ export const GexProfilePanel: React.FC<GexProfilePanelProps> = ({ options, theme
         </div>
       </div>
 
-      <SyncedChart
-        option={option}
-        height={320}
-        theme={theme}
-        exportTitle={`Net GEX Profile — ${options.symbol} (${scope === 'all' ? 'All Exps' : options.selectedExpiration})`}
-        testId="opt-gex-profile-chart"
-        emptyMessage={
-          profile.hasData
-            ? undefined
-            : `No positive ${weight === 'volume' ? 'volume' : 'open interest'} gamma exposure found for ${options.symbol} within this range.`
-        }
-      />
+      <div
+        ref={chartWrapRef}
+        className="relative w-full min-w-0"
+        onPointerEnter={handleWrapPointerEnter}
+        onPointerMove={handleWrapPointerMove}
+        onPointerLeave={handleWrapPointerLeave}
+      >
+        <SyncedChart
+          option={option}
+          height={320}
+          theme={theme}
+          onChartReady={handleChartReady}
+          exportTitle={`Net GEX Profile — ${options.symbol} (${scope === 'all' ? 'All Exps' : options.selectedExpiration})`}
+          testId="opt-gex-profile-chart"
+          emptyMessage={
+            profile.hasData
+              ? undefined
+              : `No positive ${weight === 'volume' ? 'volume' : 'open interest'} gamma exposure found for ${options.symbol} within this range.`
+          }
+        />
+        <PersistentHoverCard
+          ref={hoverCardRef}
+          containerRef={chartWrapRef}
+          testId="gex-profile-hover-card"
+        />
+      </div>
     </Panel>
   );
 };

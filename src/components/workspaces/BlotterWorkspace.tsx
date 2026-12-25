@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowUpRight, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
-import type { EChartsOption } from 'echarts';
+import type { EChartsCoreOption } from 'echarts';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
 import {
   computeAttribution,
@@ -227,7 +227,7 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
   }, [stats.equityCurve, theme, tokens]);
 
   // 2. MAE% vs Return% Scatter
-  const maeOption = useMemo<EChartsOption>(() => {
+  const maeOption = useMemo<EChartsCoreOption>(() => {
     const base = getTerminalChartBase(theme);
     const pts = filtered.map((e) => ({
       value: [Number((Math.abs(e.maePct) * 100).toFixed(2)), Number((e.returnPct * 100).toFixed(2))],
@@ -239,15 +239,18 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
       animation: false,
       grid: { left: 46, right: 16, top: 24, bottom: 32 },
       tooltip: {
+        ...base.tooltip,
         trigger: 'item',
-        backgroundColor: tokens.bgElevated,
-        borderColor: tokens.borderStrong,
-        borderWidth: 1,
-        textStyle: { color: tokens.textPrimary, fontSize: 10, fontFamily: 'IBM Plex Mono' },
-        formatter: (p: unknown) => {
-          const item = p as { name?: string; value?: [number, number] };
-          return `${item.name ?? ''}<br/>|MAE|: ${item.value?.[0] ?? 0}% · Ret: ${item.value?.[1] ?? 0}%`;
-        },
+        formatter: buildTerminalTooltip(
+          theme,
+          (val) => {
+            const v = Array.isArray(val) ? val : [];
+            const mae = typeof v[0] === 'number' && Number.isFinite(v[0]) ? `${v[0].toFixed(2)}%` : '—';
+            const ret = typeof v[1] === 'number' && Number.isFinite(v[1]) ? `${v[1].toFixed(2)}%` : '—';
+            return `|MAE| ${mae} · Ret ${ret}`;
+          },
+          (entries) => entries[0]?.name || 'Trade',
+        ),
       },
       xAxis: { type: 'value', name: '|MAE| %', nameLocation: 'middle', nameGap: 20, nameTextStyle: { color: tokens.textMuted, fontSize: 9 }, splitLine: { lineStyle: { color: tokens.splitLine } }, axisLabel: { color: tokens.textMuted, fontSize: 9 } },
       yAxis: { type: 'value', name: 'Ret %', nameTextStyle: { color: tokens.textMuted, fontSize: 9 }, splitLine: { lineStyle: { color: tokens.splitLine } }, axisLabel: { color: tokens.textMuted, fontSize: 9 } },
@@ -256,7 +259,7 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
   }, [filtered, theme, tokens]);
 
   // 3. MFE% vs Return% Scatter
-  const mfeOption = useMemo<EChartsOption>(() => {
+  const mfeOption = useMemo<EChartsCoreOption>(() => {
     const base = getTerminalChartBase(theme);
     const pts = filtered.map((e) => ({
       value: [Number((e.mfePct * 100).toFixed(2)), Number((e.returnPct * 100).toFixed(2))],
@@ -268,15 +271,18 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
       animation: false,
       grid: { left: 46, right: 16, top: 24, bottom: 32 },
       tooltip: {
+        ...base.tooltip,
         trigger: 'item',
-        backgroundColor: tokens.bgElevated,
-        borderColor: tokens.borderStrong,
-        borderWidth: 1,
-        textStyle: { color: tokens.textPrimary, fontSize: 10, fontFamily: 'IBM Plex Mono' },
-        formatter: (p: unknown) => {
-          const item = p as { name?: string; value?: [number, number] };
-          return `${item.name ?? ''}<br/>MFE: ${item.value?.[0] ?? 0}% · Ret: ${item.value?.[1] ?? 0}%`;
-        },
+        formatter: buildTerminalTooltip(
+          theme,
+          (val) => {
+            const v = Array.isArray(val) ? val : [];
+            const mfe = typeof v[0] === 'number' && Number.isFinite(v[0]) ? `${v[0].toFixed(2)}%` : '—';
+            const ret = typeof v[1] === 'number' && Number.isFinite(v[1]) ? `${v[1].toFixed(2)}%` : '—';
+            return `MFE ${mfe} · Ret ${ret}`;
+          },
+          (entries) => entries[0]?.name || 'Trade',
+        ),
       },
       xAxis: { type: 'value', name: 'MFE %', nameLocation: 'middle', nameGap: 20, nameTextStyle: { color: tokens.textMuted, fontSize: 9 }, splitLine: { lineStyle: { color: tokens.splitLine } }, axisLabel: { color: tokens.textMuted, fontSize: 9 } },
       yAxis: { type: 'value', name: 'Ret %', nameTextStyle: { color: tokens.textMuted, fontSize: 9 }, splitLine: { lineStyle: { color: tokens.splitLine } }, axisLabel: { color: tokens.textMuted, fontSize: 9 } },
@@ -285,7 +291,8 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
   }, [filtered, theme, tokens]);
 
   // 4. R-Multiple / Net P&L Histogram
-  const histOption = useMemo<EChartsOption>(() => {
+  const histOption = useMemo<EChartsCoreOption>(() => {
+    if (filtered.length === 0) return {};
     const base = getTerminalChartBase(theme);
     const useR = filtered.some((e) => e.realizedR !== null);
     const vals = useR
@@ -316,16 +323,18 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
       animation: false,
       grid: { left: 32, right: 12, top: 20, bottom: 26 },
       tooltip: {
+        ...base.tooltip,
         trigger: 'axis',
-        backgroundColor: tokens.bgElevated,
-        borderColor: tokens.borderStrong,
-        borderWidth: 1,
-        textStyle: { color: tokens.textPrimary, fontSize: 10, fontFamily: 'IBM Plex Mono' },
-        formatter: buildTerminalTooltip(theme) as never,
+        axisPointer: { type: 'shadow' },
+        formatter: buildTerminalTooltip(theme, (val) => {
+          const n = Number(val);
+          return Number.isFinite(n) ? `${n} trade${n === 1 ? '' : 's'}` : '—';
+        }),
       },
       xAxis: { type: 'category', data: bins, axisLabel: { color: tokens.textMuted, fontSize: 9, fontFamily: 'IBM Plex Mono' }, axisLine: { lineStyle: { color: tokens.borderStrong } } },
       yAxis: { type: 'value', minInterval: 1, splitLine: { lineStyle: { color: tokens.splitLine } }, axisLabel: { color: tokens.textMuted, fontSize: 9 } },
       series: [{
+        name: 'Trades',
         type: 'bar',
         data: counts.map((c, idx) => ({
           value: c,
@@ -390,7 +399,7 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
             type="button"
             onClick={handleOpenNewTrade}
             data-testid="blotter-log-trade-btn"
-            className="h-[22px] px-2 border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] font-mono text-[10px] font-semibold uppercase inline-flex items-center gap-1 cursor-pointer transition-colors"
+            className="h-[22px] px-2 border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] font-mono text-[10px] font-semibold uppercase inline-flex items-center gap-1 cursor-pointer transition-colors"
           >
             <Plus className="h-3 w-3" />
             Log Trade
@@ -457,9 +466,9 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)] flex-1">
-          {/* Left Main Column (xl:col-span-8) */}
-          <div className="xl:col-span-8 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-px bg-[var(--bg-seam)] flex-1">
+          {/* Left Main Column (lg:col-span-8) */}
+          <div className="lg:col-span-8 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
             <TerminalPanel title="Cumulative Equity & Underwater Drawdown" subtitle={`Base $${initialCapital.toLocaleString()}`} className="bg-[var(--bg-panel)]" noPadding>
               <LightweightChart
                 series={equitySeries}
@@ -613,8 +622,8 @@ export const BlotterWorkspace: React.FC<BlotterWorkspaceProps> = ({ theme }) => 
             </TerminalPanel>
           </div>
 
-          {/* Right Inspector Column (xl:col-span-4) */}
-          <div className="xl:col-span-4 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
+          {/* Right Inspector Column (lg:col-span-4) */}
+          <div className="lg:col-span-4 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
             <TerminalPanel
               title="Frozen Entry-State & Thesis Inspector"
               subtitle={selectedTrade ? `${selectedTrade.trade.symbol} · ${selectedTrade.trade.entryDate}` : undefined}

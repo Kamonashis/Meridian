@@ -25,7 +25,7 @@ const DEPRECATED_GEMINI_RE = /^(gemini-1\.5|gemini-2\.0|gemini-pro$|gemini-1\.0)
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._\-:/]{1,96}$/;
 
 const SYSTEM_PROMPT = [
-  'You are an institutional quantitative analyst embedded inside Meridian Quant Terminal.',
+  'You are an institutional quantitative analyst embedded inside Aleph.',
   'Always ground numeric claims strictly in the provided LIVE_TELEMETRY JSON block when present.',
   'If a metric is missing, null, or low-sample, explicitly state that it is unavailable rather than fabricating a number.',
   'Use concise Markdown structure: brief headings, crisp bullet points, compact hairline tables when comparing figures, and standard LaTeX math ($...$ inline, $$...$$ block) for quantitative formulas.',

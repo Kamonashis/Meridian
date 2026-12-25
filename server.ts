@@ -406,10 +406,16 @@ async function startServer() {
     }
   });
 
+  const server = http.createServer(app);
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server, path: '/__vite_hmr' },
+        hmr: process.env.DISABLE_HMR !== 'true',
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -421,7 +427,6 @@ async function startServer() {
     });
   }
 
-  const server = http.createServer(app);
   const tickHub = attachTickHub(server);
 
   const shutdown = () => {
@@ -432,7 +437,7 @@ async function startServer() {
   process.on('SIGINT', shutdown);
 
   server.listen(port, '0.0.0.0', () => {
-    console.log(`Meridian Quant Terminal listening on http://localhost:${port} (WS /ws/ticks)`);
+    console.log(`Aleph listening on http://localhost:${port} (WS /ws/ticks)`);
   });
 }
 

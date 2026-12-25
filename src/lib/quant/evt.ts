@@ -365,10 +365,18 @@ export interface HillResult {
   ks: number[];
   xi: number[]; // inverse tail index gamma/xi
   alpha: number[]; // tail index alpha = 1 / xi
+  xiLower: number[]; // 95% asymptotic CI lower bound
+  xiUpper: number[]; // 95% asymptotic CI upper bound
+  alphaLower: number[]; // 95% CI lower bound mapped from xiUpper
+  alphaUpper: number[]; // 95% CI upper bound mapped from xiLower
   stableK: number;
   stableAlpha: number;
   stableXi: number;
+  plateauStartK: number;
+  plateauEndK: number;
 }
+
+const Z_95 = 1.959963984540054;
 
 /** Hill estimator for upper order statistics of positive values (losses or gains) */
 export function computeHillEstimator(positiveValues: number[], maxK?: number): HillResult {
@@ -376,34 +384,66 @@ export function computeHillEstimator(positiveValues: number[], maxK?: number): H
   const n = pos.length;
   const kMax = Math.min(maxK ?? Math.floor(n * 0.35), n - 2);
   if (n < 15 || kMax < 5) {
-    return { ks: [], xi: [], alpha: [], stableK: 0, stableAlpha: 0, stableXi: 0 };
+    return {
+      ks: [],
+      xi: [],
+      alpha: [],
+      xiLower: [],
+      xiUpper: [],
+      alphaLower: [],
+      alphaUpper: [],
+      stableK: 0,
+      stableAlpha: 0,
+      stableXi: 0,
+      plateauStartK: 0,
+      plateauEndK: 0,
+    };
   }
 
   const ks: number[] = [];
   const xiArr: number[] = [];
   const alphaArr: number[] = [];
+  const xiLower: number[] = [];
+  const xiUpper: number[] = [];
+  const alphaLower: number[] = [];
+  const alphaUpper: number[] = [];
   let logSum = Math.log(pos[0]);
 
   for (let k = 1; k <= kMax; k++) {
     const xk1 = pos[k];
     if (k >= 5) {
       const xi = Math.max(0.01, logSum / k - Math.log(xk1));
+      const se = xi / Math.sqrt(k);
+      const lo = Math.max(0.01, xi - Z_95 * se);
+      const hi = xi + Z_95 * se;
       ks.push(k);
       xiArr.push(xi);
       alphaArr.push(Math.min(15, 1 / xi));
+      xiLower.push(lo);
+      xiUpper.push(hi);
+      alphaLower.push(Math.min(15, 1 / hi));
+      alphaUpper.push(Math.min(15, 1 / lo));
     }
     logSum += Math.log(pos[k]);
   }
 
   // Pick a stable plateau near 8%-12% of tail observations
   const targetIdx = Math.min(ks.length - 1, Math.max(0, Math.floor(ks.length * 0.25)));
+  const startIdx = Math.max(0, Math.floor(ks.length * 0.15));
+  const endIdx = Math.min(ks.length - 1, Math.floor(ks.length * 0.35));
   return {
     ks,
     xi: xiArr,
     alpha: alphaArr,
+    xiLower,
+    xiUpper,
+    alphaLower,
+    alphaUpper,
     stableK: ks[targetIdx] ?? 0,
     stableAlpha: alphaArr[targetIdx] ?? 0,
     stableXi: xiArr[targetIdx] ?? 0,
+    plateauStartK: ks[startIdx] ?? 0,
+    plateauEndK: ks[endIdx] ?? 0,
   };
 }
 
@@ -411,28 +451,315 @@ export interface MeanExcessResult {
   thresholds: number[];
   meanExcesses: number[];
   counts: number[];
+  se: number[];
+  ciLower: number[];
+  ciUpper: number[];
 }
 
-/** Empirical Mean Excess Function: e(u) = E[X - u | X > u] */
+/** Empirical Mean Excess Function: e(u) = E[X - u | X > u] with 95% standard error band */
 export function computeMeanExcessPlot(losses: number[], points = 28): MeanExcessResult {
   const pos = cleanNumbers(losses).filter((v) => v > 0).sort((a, b) => a - b);
   const n = pos.length;
-  if (n < 20) return { thresholds: [], meanExcesses: [], counts: [] };
+  if (n < 20) return { thresholds: [], meanExcesses: [], counts: [], se: [], ciLower: [], ciUpper: [] };
 
   const startQ = 0.5;
   const endQ = 0.96;
   const thresholds: number[] = [];
   const meanExcesses: number[] = [];
   const counts: number[] = [];
+  const seArr: number[] = [];
+  const ciLower: number[] = [];
+  const ciUpper: number[] = [];
 
   for (let i = 0; i < points; i++) {
     const q = startQ + ((endQ - startQ) * i) / (points - 1);
     const u = quantile(pos, q);
     const exc = pos.filter((x) => x > u).map((x) => x - u);
     if (exc.length < 5) continue;
+    const m = mean(exc);
+    const s = stdDev(exc);
+    const se = s / Math.sqrt(exc.length);
     thresholds.push(u);
-    meanExcesses.push(mean(exc));
+    meanExcesses.push(m);
     counts.push(exc.length);
+    seArr.push(se);
+    ciLower.push(Math.max(0, m - Z_95 * se));
+    ciUpper.push(m + Z_95 * se);
   }
-  return { thresholds, meanExcesses, counts };
+  return { thresholds, meanExcesses, counts, se: seArr, ciLower, ciUpper };
 }
+
+/** Theoretical GPD implied mean excess line e_GPD(v) = (beta + xi*(v - u)) / (1 - xi) for v >= u */
+export function computeGpdMeanExcessLine(
+  gpd: GpdFitResult,
+  maxThreshold: number,
+  steps = 20,
+): [number, number][] {
+  if (gpd.nExceed < 3 || gpd.xi >= 0.96 || maxThreshold <= gpd.threshold) return [];
+  const pts: [number, number][] = [];
+  const u0 = gpd.threshold;
+  const span = maxThreshold - u0;
+  for (let i = 0; i <= steps; i++) {
+    const v = u0 + (span * i) / steps;
+    const val = (gpd.beta + gpd.xi * (v - u0)) / (1 - gpd.xi);
+    if (Number.isFinite(val) && val >= 0) {
+      pts.push([v, val]);
+    }
+  }
+  return pts;
+}
+
+export interface SurvivalDiagnostics {
+  empiricalPoints: [number, number][]; // [exceedance y, survival S(y)]
+  ciLower: [number, number][]; // [y, lower]
+  ciUpper: [number, number][]; // [y, upper]
+  gpdCurve: [number, number][]; // smooth fitted GPD survival curve
+  expCurve: [number, number][]; // exponential (xi=0) thin-tail benchmark
+  expScale: number;
+  varExceedance: number | null; // VaR(confidence) - u if above threshold
+  varSurvivalTarget: number | null; // conditional survival S(VaR - u) = (1-q) * nTotal / nExceed
+  maxExceedance: number;
+}
+
+/** True numeric survival diagnostics with 95% binomial CI band & exponential benchmark */
+export function computeSurvivalDiagnostics(
+  gpd: GpdFitResult,
+  confidence?: number,
+  curvePoints = 64,
+): SurvivalDiagnostics {
+  const { exceedances, empiricalSurvival, nExceed, nTotal, xi, beta } = gpd;
+  if (nExceed === 0 || exceedances.length === 0) {
+    return {
+      empiricalPoints: [],
+      ciLower: [],
+      ciUpper: [],
+      gpdCurve: [],
+      expCurve: [],
+      expScale: 0,
+      varExceedance: null,
+      varSurvivalTarget: null,
+      maxExceedance: 0,
+    };
+  }
+
+  const maxExceed = exceedances[exceedances.length - 1];
+  const expScale = Math.max(mean(exceedances), 1e-6);
+  const empiricalPoints: [number, number][] = [];
+  const ciLower: [number, number][] = [];
+  const ciUpper: [number, number][] = [];
+
+  for (let i = 0; i < exceedances.length; i++) {
+    const y = exceedances[i];
+    const p = Math.max(1e-5, Math.min(1 - 1e-5, empiricalSurvival[i]));
+    const se = Math.sqrt((p * (1 - p)) / Math.max(1, nExceed));
+    empiricalPoints.push([y, p]);
+    ciLower.push([y, Math.max(Math.min(p * 0.25, 1 / (nExceed * 4)), p - Z_95 * se)]);
+    ciUpper.push([y, Math.min(1, p + Z_95 * se)]);
+  }
+
+  let varExceedance: number | null = null;
+  let varSurvivalTarget: number | null = null;
+  if (confidence !== undefined && nTotal > 0 && nExceed > 0) {
+    const res = computeEVTVaRES(gpd, confidence);
+    const excessVar = res.varValue - gpd.threshold;
+    const condSurv = (nTotal / nExceed) * (1 - confidence);
+    if (excessVar > 0 && condSurv > 0 && condSurv <= 1) {
+      varExceedance = excessVar;
+      varSurvivalTarget = condSurv;
+    }
+  }
+
+  const curveMax = Math.max(maxExceed * 1.08, varExceedance !== null ? varExceedance * 1.12 : 0);
+  const gpdCurve: [number, number][] = [];
+  const expCurve: [number, number][] = [];
+
+  for (let i = 0; i <= curvePoints; i++) {
+    const y = (curveMax * i) / curvePoints;
+    const expS = Math.exp(-y / expScale);
+    let gpdS: number;
+    if (Math.abs(xi) < 1e-5) {
+      gpdS = Math.exp(-y / Math.max(beta, 1e-6));
+    } else {
+      const z = 1 + (xi * y) / Math.max(beta, 1e-6);
+      gpdS = z > 0 ? Math.pow(z, -1 / xi) : 0;
+    }
+    if (gpdS > 1e-6) gpdCurve.push([y, gpdS]);
+    if (expS > 1e-6) expCurve.push([y, expS]);
+  }
+
+  return {
+    empiricalPoints,
+    ciLower,
+    ciUpper,
+    gpdCurve,
+    expCurve,
+    expScale,
+    varExceedance,
+    varSurvivalTarget,
+    maxExceedance: curveMax,
+  };
+}
+
+export interface LossHistogramBin {
+  center: number;
+  left: number;
+  right: number;
+  count: number;
+  density: number;
+  isExceedance: boolean;
+}
+
+export interface TailLossDistribution {
+  bins: LossHistogramBin[];
+  normalCurve: [number, number][];
+  gpdTailCurve: [number, number][];
+  maxDensity: number;
+  minLoss: number;
+  maxLoss: number;
+}
+
+/** Empirical loss distribution (positive = loss) vs Normal density & scaled GPD tail density */
+export function computeTailLossDistribution(
+  losses: number[],
+  gpd: GpdFitResult,
+  binCount = 34,
+): TailLossDistribution {
+  const valid = cleanNumbers(losses);
+  const n = valid.length;
+  if (n < 20) {
+    return { bins: [], normalCurve: [], gpdTailCurve: [], maxDensity: 1, minLoss: 0, maxLoss: 0.05 };
+  }
+
+  const sorted = [...valid].sort((a, b) => a - b);
+  const minLoss = Math.max(-0.02, Math.min(quantile(sorted, 0.35), 0));
+  const maxLoss = Math.max(quantile(sorted, 0.999), gpd.threshold * 1.6, sorted[n - 1]);
+  const span = Math.max(1e-4, maxLoss - minLoss);
+  const width = span / binCount;
+
+  const counts = new Array<number>(binCount).fill(0);
+  for (let i = 0; i < n; i++) {
+    const l = valid[i];
+    if (l < minLoss || l > maxLoss) continue;
+    const idx = Math.min(binCount - 1, Math.max(0, Math.floor((l - minLoss) / width)));
+    counts[idx]++;
+  }
+
+  const bins: LossHistogramBin[] = [];
+  let maxDensity = 0;
+  for (let i = 0; i < binCount; i++) {
+    const left = minLoss + i * width;
+    const right = left + width;
+    const center = left + width / 2;
+    const density = counts[i] / (n * width);
+    if (density > maxDensity) maxDensity = density;
+    bins.push({
+      center,
+      left,
+      right,
+      count: counts[i],
+      density,
+      isExceedance: center >= gpd.threshold,
+    });
+  }
+
+  // Matched Normal density for loss variable L = -R
+  const muL = mean(valid);
+  const sigmaL = Math.max(stdDev(valid), EPS);
+  const normalCurve: [number, number][] = [];
+  const curveSteps = 90;
+  for (let i = 0; i <= curveSteps; i++) {
+    const x = minLoss + (span * i) / curveSteps;
+    const pdf = normalPdf((x - muL) / sigmaL) / sigmaL;
+    normalCurve.push([x, pdf]);
+  }
+
+  // Conditional GPD tail density scaled by exceedance probability p_u = nExceed / nTotal
+  const gpdTailCurve: [number, number][] = [];
+  if (gpd.nExceed >= 3 && gpd.nTotal > 0 && gpd.beta > 0) {
+    const pExceed = gpd.nExceed / gpd.nTotal;
+    const startX = Math.max(minLoss, gpd.threshold);
+    const tailSpan = Math.max(1e-5, maxLoss - startX);
+    for (let i = 0; i <= 60; i++) {
+      const x = startX + (tailSpan * i) / 60;
+      const y = x - gpd.threshold;
+      let f: number;
+      if (Math.abs(gpd.xi) < 1e-5) {
+        f = (1 / gpd.beta) * Math.exp(-y / gpd.beta);
+      } else {
+        const z = 1 + (gpd.xi * y) / gpd.beta;
+        f = z > 0 ? (1 / gpd.beta) * Math.pow(z, -(1 / gpd.xi + 1)) : 0;
+      }
+      const scaled = pExceed * f;
+      if (Number.isFinite(scaled)) gpdTailCurve.push([x, scaled]);
+    }
+  }
+
+  return { bins, normalCurve, gpdTailCurve, maxDensity, minLoss, maxLoss };
+}
+
+export interface RollingBreachStats {
+  warmupBars: number;
+  effectiveObs: number;
+  evtBreaches: number;
+  histBreaches: number;
+  paramBreaches: number;
+  cfBreaches: number;
+  esBreaches: number;
+  expectedBreaches: number;
+  evtBreachRate: number;
+  expectedRate: number;
+  evtRatio: number; // actual / expected (1.00x = ideal)
+}
+
+/** Exact backtest breach counts across the active rolling VaR window */
+export function computeRollingBreachStats(
+  returns: number[],
+  rolling: RollingVaRSeries,
+  confidence: number,
+): RollingBreachStats {
+  let warmupBars = 0;
+  let effectiveObs = 0;
+  let evtBreaches = 0;
+  let histBreaches = 0;
+  let paramBreaches = 0;
+  let cfBreaches = 0;
+  let esBreaches = 0;
+  let seenValid = false;
+
+  for (let i = 0; i < returns.length; i++) {
+    const r = returns[i];
+    const eVar = rolling.evtVaR[i];
+    if (eVar === null) {
+      if (!seenValid) warmupBars++;
+      continue;
+    }
+    seenValid = true;
+    if (!Number.isFinite(r)) continue;
+    effectiveObs++;
+    if (r < eVar) evtBreaches++;
+    if (rolling.histVaR[i] !== null && r < (rolling.histVaR[i] as number)) histBreaches++;
+    if (rolling.paramVaR[i] !== null && r < (rolling.paramVaR[i] as number)) paramBreaches++;
+    if (rolling.cfVaR[i] !== null && r < (rolling.cfVaR[i] as number)) cfBreaches++;
+    if (rolling.evtES[i] !== null && r < (rolling.evtES[i] as number)) esBreaches++;
+  }
+
+  const expectedRate = 1 - confidence;
+  const expectedBreaches = effectiveObs * expectedRate;
+  const evtBreachRate = effectiveObs > 0 ? evtBreaches / effectiveObs : 0;
+  const evtRatio = expectedBreaches > 0 ? evtBreaches / expectedBreaches : 0;
+
+  return {
+    warmupBars,
+    effectiveObs,
+    evtBreaches,
+    histBreaches,
+    paramBreaches,
+    cfBreaches,
+    esBreaches,
+    expectedBreaches,
+    evtBreachRate,
+    expectedRate,
+    evtRatio,
+  };
+}
+

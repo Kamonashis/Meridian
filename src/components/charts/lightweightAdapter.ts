@@ -178,3 +178,58 @@ export function toLinePoints(
   }
   return normalizeUniqueTimes(raw);
 }
+
+/**
+ * Computes a zoomed visible logical range that keeps the latest data point (`dataLength - 1`)
+ * fixed at its exact horizontal fractional position within the viewport when visible.
+ * If the user has panned completely away from the latest bar, anchors to the visible right edge
+ * (`range.to`) to avoid violently jumping off the inspected historical window.
+ */
+export function computeLatestAnchoredLogicalRange(
+  range: { from: number; to: number },
+  dataLength: number,
+  factor: number,
+  minSpan = 8,
+): { from: number; to: number } {
+  if (
+    !Number.isFinite(range.from) ||
+    !Number.isFinite(range.to) ||
+    !Number.isFinite(factor) ||
+    factor <= 0
+  ) {
+    return range;
+  }
+  const currentSpan = range.to - range.from;
+  if (currentSpan <= 0 || dataLength <= 0) return range;
+
+  const effectiveMin = Math.max(2, Math.min(minSpan, dataLength));
+  const effectiveMax = Math.max(effectiveMin, Math.max(dataLength * 1.25 + 6, currentSpan));
+  const nextSpan = Math.max(effectiveMin, Math.min(effectiveMax, currentSpan * factor));
+
+  const lastIndex = dataLength - 1;
+  const latestVisible = lastIndex >= range.from - 2 && lastIndex <= range.to + 2;
+  const anchorIndex = latestVisible ? lastIndex : range.to;
+  const anchorFrac = (anchorIndex - range.from) / currentSpan;
+
+  const nextFrom = anchorIndex - anchorFrac * nextSpan;
+  const nextTo = nextFrom + nextSpan;
+
+  return { from: nextFrom, to: nextTo };
+}
+
+/**
+ * Returns true only if at least one point carries a finite numeric value or OHLC close,
+ * preventing whitespace-only gap arrays from hiding the chart empty state.
+ */
+export function hasRenderablePoints(points: readonly unknown[]): boolean {
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (!pt || typeof pt !== 'object') continue;
+    const rec = pt as Record<string, unknown>;
+    if (typeof rec.close === 'number' && Number.isFinite(rec.close)) return true;
+    if (typeof rec.value === 'number' && Number.isFinite(rec.value)) return true;
+  }
+  return false;
+}
+
+

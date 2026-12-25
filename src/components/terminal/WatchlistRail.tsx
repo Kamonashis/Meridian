@@ -7,6 +7,7 @@ import type { ProvenanceStatus, WorkspaceId } from '../../lib/quant/types';
 import type { WatchlistItem, WatchlistResponse } from '../../lib/terminal/watchlist-types';
 import { fmtNum, fmtPct } from '../../lib/format';
 import { StatusPill } from '../ui/StatusPill';
+import { WatchlistSymbolSearch } from './WatchlistSymbolSearch';
 
 const REGIME_DOT: Record<0 | 1 | 2, { color: string; label: string }> = {
   0: { color: '#10B981', label: 'Regime 0 (10d < 0.85× 45d)' },
@@ -137,7 +138,6 @@ export const WatchlistRail: React.FC = () => {
   const [provenance, setProvenance] = useState<ProvenanceStatus>('LIVE');
   const [loading, setLoading] = useState(false);
   const [lastRefreshed, setLastRefreshed] = useState<string>('—');
-  const [addInput, setAddInput] = useState('');
   const [addingGroup, setAddingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [flashBySymbol, setFlashBySymbol] = useState<Record<string, 'up' | 'down'>>({});
@@ -254,16 +254,6 @@ export const WatchlistRail: React.FC = () => {
     setWatchlistSort({ key: next.key, dir: next.dir });
   };
   const currentSortLabel = SORT_CYCLE.find((s) => s.key === sort.key)?.label ?? 'MAN';
-
-  const handleAddSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = addInput.trim().toUpperCase();
-    if (!cleaned) return;
-    const ok = addSymbolToWatchlist(cleaned);
-    if (ok) {
-      setAddInput('');
-    }
-  };
 
   const handleCreateGroup = (e: React.FormEvent) => {
     e.preventDefault();
@@ -399,18 +389,12 @@ export const WatchlistRail: React.FC = () => {
       </div>
 
       {/* Quick Add & Sort Strip (exact 28px height) */}
-      <div className="h-7 px-2 flex items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 shrink-0">
-        <form onSubmit={handleAddSubmit} className="flex-1 min-w-0">
-          <input
-            type="text"
-            value={addInput}
-            onChange={(e) => setAddInput(e.target.value.toUpperCase())}
-            placeholder="+ ADD SYM"
-            aria-label="Add symbol to watchlist"
-            spellCheck={false}
-            className="h-5 w-full px-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] font-mono text-[10px] uppercase tracking-[0.03em] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-primary)]"
-          />
-        </form>
+      <div className="relative h-7 px-2 flex items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/50 shrink-0">
+        <WatchlistSymbolSearch
+          existingSymbols={activeGroup?.symbols ?? []}
+          onAddSymbol={addSymbolToWatchlist}
+          onSelectExisting={(sym) => handleRowSelect(sym)}
+        />
         <button
           type="button"
           onClick={cycleSort}
@@ -589,14 +573,14 @@ export const WatchlistRail: React.FC = () => {
       <aside
         aria-label="Docked watchlist rail"
         data-testid="watchlist-rail"
-        className="hidden lg:flex w-[252px] shrink-0 border-r border-[var(--bg-seam)] bg-[var(--bg-panel)] flex-col sticky top-0 h-[calc(100vh-106px)] min-h-[420px]"
+        className="hidden lg:flex w-[252px] shrink-0 border-l border-[var(--bg-seam)] bg-[var(--bg-panel)] flex-col sticky top-0 h-[calc(100vh-100px)] min-h-[420px]"
       >
         {railContent}
       </aside>
 
       {/* Mobile slide-over drawer (< lg) */}
       <div
-        className="lg:hidden fixed inset-0 z-50 flex"
+        className="lg:hidden fixed inset-0 z-50 flex justify-end"
         role="dialog"
         aria-modal="true"
         aria-label="Watchlist drawer"
@@ -607,7 +591,7 @@ export const WatchlistRail: React.FC = () => {
           onClick={() => setWatchlistOpen(false)}
           aria-hidden="true"
         />
-        <aside className="relative z-10 w-[280px] max-w-[85vw] h-full border-r border-[var(--border-strong)] bg-[var(--bg-panel)] flex flex-col">
+        <aside className="relative z-10 w-[280px] max-w-[85vw] h-full border-l border-[var(--border-strong)] bg-[var(--bg-panel)] flex flex-col">
           {railContent}
         </aside>
       </div>

@@ -348,6 +348,7 @@ export const AlertWorkspace: React.FC<AlertWorkspaceProps> = ({ theme }) => {
       grid: { top: 12, left: 12, right: 38, bottom: 24, containLabel: false },
       tooltip: {
         ...getTerminalChartBase(theme).tooltip,
+        confine: true,
         axisPointer: { type: 'shadow' as const },
         formatter: buildTerminalTooltip(theme, (val) => `${Number(val ?? 0)} signal${Number(val) === 1 ? '' : 's'}`),
       },
@@ -821,9 +822,9 @@ export const AlertWorkspace: React.FC<AlertWorkspaceProps> = ({ theme }) => {
       </KpiStrip>
 
       {/* Main Asymmetric 8 / 4 Seam Grid */}
-      <TerminalGrid cols="grid-cols-1 xl:grid-cols-12">
+      <TerminalGrid cols="grid-cols-1 lg:grid-cols-12">
         {/* Left Column: Signal Matrix, Triggered Alert Tape, Activity Timeline */}
-        <div className="xl:col-span-8 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
+        <div className="lg:col-span-8 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
           <TerminalPanel
             title="Watchlist Signal Matrix"
             subtitle={`${snapshotRows.length} evaluated · ${scannerStatus.lastStats?.optionsCovered ?? snapshotRows.filter((s) => s.optionsAvailable).length} options covered`}
@@ -942,7 +943,7 @@ export const AlertWorkspace: React.FC<AlertWorkspaceProps> = ({ theme }) => {
         </div>
 
         {/* Right Column: Rule Builder, Persisted Rulebook, Scanner & Delivery Controls */}
-        <div className="xl:col-span-4 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
+        <div className="lg:col-span-4 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
           <TerminalPanel title="Rule Builder" subtitle="Deterministic trigger">
             <form onSubmit={handleAddRule} className="flex flex-col gap-2">
               <div className="flex flex-col gap-1">
@@ -1214,7 +1215,7 @@ export const AlertWorkspace: React.FC<AlertWorkspaceProps> = ({ theme }) => {
               <button
                 type="submit"
                 data-testid="add-alert-rule-btn"
-                className="h-6 w-full rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-primary)] inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                className="h-6 w-full rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[var(--accent-primary)] inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
               >
                 <Plus className="h-3 w-3" />
                 <span>Add Rule</span>

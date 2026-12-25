@@ -3,8 +3,10 @@ import type { Time } from 'lightweight-charts';
 import {
   buildRegimeBands,
   canIncrementalUpdate,
+  computeLatestAnchoredLogicalRange,
   detectIntraday,
   formatLightweightTime,
+  hasRenderablePoints,
   normalizeUniqueTimes,
   parseBarTime,
   timeSortKey,
@@ -127,6 +129,59 @@ describe('lightweightAdapter', () => {
         { time: '2026-01-01', value: 10 },
         { time: '2026-01-03', value: 30 },
       ]);
+    });
+  });
+
+  describe('computeLatestAnchoredLogicalRange', () => {
+    it('keeps the latest data point at the exact same horizontal fraction when zooming in and out', () => {
+      const dataLength = 250;
+      const lastIndex = dataLength - 1;
+      const initial = { from: -0.5, to: 252.5 }; // includes 3-bar rightOffset
+      const initialFrac = (lastIndex - initial.from) / (initial.to - initial.from);
+
+      const zoomedIn = computeLatestAnchoredLogicalRange(initial, dataLength, 0.75);
+      const inFrac = (lastIndex - zoomedIn.from) / (zoomedIn.to - zoomedIn.from);
+      expect(inFrac).toBeCloseTo(initialFrac, 10);
+      expect(zoomedIn.from).toBeGreaterThan(initial.from);
+      expect(zoomedIn.to - zoomedIn.from).toBeCloseTo((initial.to - initial.from) * 0.75, 6);
+
+      const zoomedOut = computeLatestAnchoredLogicalRange(zoomedIn, dataLength, 1 / 0.75);
+      const outFrac = (lastIndex - zoomedOut.from) / (zoomedOut.to - zoomedOut.from);
+      expect(outFrac).toBeCloseTo(initialFrac, 10);
+      expect(zoomedOut.from).toBeCloseTo(initial.from, 6);
+      expect(zoomedOut.to).toBeCloseTo(initial.to, 6);
+    });
+
+    it('clamps minimum span while keeping the latest bar fixed', () => {
+      const next = computeLatestAnchoredLogicalRange({ from: 90, to: 100 }, 100, 0.1, 8);
+      expect(next.to - next.from).toBeCloseTo(8, 6);
+      const initialFrac = (99 - 90) / 10;
+      const nextFrac = (99 - next.from) / (next.to - next.from);
+      expect(nextFrac).toBeCloseTo(initialFrac, 10);
+    });
+
+    it('anchors to visible right edge when latest bar is panned off-screen', () => {
+      const panned = { from: 0, to: 50 };
+      const zoomed = computeLatestAnchoredLogicalRange(panned, 250, 0.5);
+      expect(zoomed.to).toBeCloseTo(50, 10);
+      expect(zoomed.from).toBeCloseTo(25, 10);
+    });
+
+    it('returns original range on empty data or invalid inputs', () => {
+      const r = { from: 0, to: 10 };
+      expect(computeLatestAnchoredLogicalRange(r, 0, 0.5)).toEqual(r);
+      expect(computeLatestAnchoredLogicalRange(r, 10, -1)).toEqual(r);
+      expect(computeLatestAnchoredLogicalRange({ from: 5, to: 5 }, 10, 0.5)).toEqual({ from: 5, to: 5 });
+    });
+  });
+
+  describe('hasRenderablePoints', () => {
+    it('returns false for empty or whitespace-only arrays and true for finite value/close points', () => {
+      expect(hasRenderablePoints([])).toBe(false);
+      expect(hasRenderablePoints([{ time: '2026-01-01' }, { time: '2026-01-02' }])).toBe(false);
+      expect(hasRenderablePoints([{ time: '2026-01-01', value: Number.NaN }])).toBe(false);
+      expect(hasRenderablePoints([{ time: '2026-01-01' }, { time: '2026-01-02', value: 1.23 }])).toBe(true);
+      expect(hasRenderablePoints([{ time: '2026-01-01', close: 100 }])).toBe(true);
     });
   });
 });

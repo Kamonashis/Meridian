@@ -35,7 +35,7 @@ interface StatWorkspaceProps {
 export const StatWorkspace: React.FC<StatWorkspaceProps> = ({ history, theme, priceMode }) => {
   const [corrMode, setCorrMode] = useState<'raw' | 'squared' | 'abs'>('raw');
   const [rollWindow, setRollWindow] = useState(63);
-  const [decompMode, setDecompMode] = useState<'additive' | 'multiplicative'>('additive');
+  const [decompMode, setDecompMode] = useState<'additive' | 'multiplicative'>('multiplicative');
   const [decompPeriod, setDecompPeriod] = useState(21);
 
   const quantContext = useQuantStore((s) => s.quantContext);

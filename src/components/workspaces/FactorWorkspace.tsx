@@ -568,7 +568,7 @@ export const FactorWorkspace: React.FC<FactorWorkspaceProps> = ({
               />
               <button
                 type="submit"
-                className="h-[22px] rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-semibold text-[var(--accent-primary)] cursor-pointer transition-colors hover:bg-[var(--accent-primary)] hover:text-[#08090B]"
+                className="h-[22px] rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-semibold text-[var(--accent-primary)] cursor-pointer transition-colors hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)]"
               >
                 Add
               </button>

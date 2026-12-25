@@ -422,10 +422,10 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
 
       <div className="flex flex-col gap-px bg-[var(--bg-seam)] border-t border-[var(--bg-seam)]">
         {/* Hero Price & Regimes strip above paired volatility models & drawdown */}
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-px bg-[var(--bg-seam)]">
           <Panel
             title={`Price & ${regimeCount}-State Regimes (${activeInterval})`}
-            className="xl:col-span-12"
+            className="lg:col-span-12"
             subtitle={
               <span className="inline-flex flex-wrap items-center gap-2">
                 {stateIndices.map((k) => (
@@ -474,7 +474,7 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
           <Panel
             title="Multi-Model Annualized Volatility"
             subtitle={`Scaled to ${activeInterval} (${Math.round(periodsPerYear).toLocaleString()} bars/yr)`}
-            className="xl:col-span-7"
+            className="lg:col-span-7"
             noPad
             actions={
               <>
@@ -514,7 +514,7 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
           <Panel
             title="Underwater Drawdown"
             subtitle="Percentage decline from running high-water mark"
-            className="xl:col-span-5"
+            className="lg:col-span-5"
             noPad
           >
             <LightweightChart
@@ -532,8 +532,8 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
         <EquationDrawer equations={equations} />
 
         {/* Dynamic K×K Markov Matrix + Historical Drawdowns alongside Multi-Duration Regime Chart */}
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
-          <div className="xl:col-span-7 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+          <div className="lg:col-span-7 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
             <Panel
               title={`Markov ${regimeCount}×${regimeCount} Regime Transition Matrix`}
               subtitle={`Empirical P(Sₜ₊₁ = j | Sₜ = i) · ${activeInterval} bars · diagonal persistence`}
@@ -662,7 +662,7 @@ export const VolWorkspace: React.FC<VolWorkspaceProps> = ({ history, theme, pric
           <Panel
             title="Regime Occupancy by Candle Duration"
             subtitle={multiLoading ? 'Modeling 1m–1mo histories…' : `${regimeCount}-state occupancy (%) across every unique interval`}
-            className="xl:col-span-5"
+            className="lg:col-span-5"
             noPad
           >
             <SyncedChart

@@ -450,7 +450,7 @@ export const ShockLab: React.FC<ShockLabProps> = ({ positions, stressData, theme
                 if (!overridePair) return;
                 setCustomOverrides((prev) => ({ ...prev, [overridePair]: overrideRho }));
               }}
-              className="h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 text-[10px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer transition-colors"
+              className="h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 text-[10px] font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] cursor-pointer transition-colors"
             >
               Set
             </button>

@@ -1,12 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import type { EChartsCoreOption } from 'echarts';
 import { EquationItem, HistoryResponse, PriceMode, ThemeMode } from '../../lib/quant/types';
 import { computeLogReturns } from '../../lib/quant/stats';
 import {
   computeEVTVaRES,
+  computeGpdMeanExcessLine,
   computeHillEstimator,
   computeMeanExcessPlot,
+  computeRollingBreachStats,
   computeRollingVaR,
+  computeSurvivalDiagnostics,
+  computeTailLossDistribution,
   computeVaRComparison,
   fitGPD,
 } from '../../lib/quant/evt';
@@ -16,16 +19,19 @@ import { KpiStrip, Panel, ToggleChip } from '../terminal/Panel';
 import { EquationDrawer } from '../terminal/EquationDrawer';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { fmtNum, fmtPct } from '../../lib/format';
-import {
-  TERMINAL_MONO_STACK,
-  TERMINAL_TOKENS,
-  buildTerminalTooltip,
-  getMinimalDataZoom,
-  getRightYAxisDefaults,
-  getTerminalXAxisDefaults,
-} from '../../lib/charts/terminal-theme';
+import { TERMINAL_TOKENS } from '../../lib/charts/terminal-theme';
 import { useQuantStore } from '../../providers/QuantStoreProvider';
 import { getConditionedReturns } from '../../stores/quant-store';
+import {
+  buildHillOption,
+  buildMeanExcessOption,
+  buildRollingVarOption,
+  buildSurvivalOption,
+  buildTailDistributionOption,
+  type HillMetricMode,
+  type RollingSeriesVisibility,
+  type SurvivalScaleMode,
+} from './evt/evtChartOptions';
 
 interface EvtWorkspaceProps {
   history: HistoryResponse;
@@ -37,15 +43,21 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
   const [confidence, setConfidence] = useState<0.95 | 0.99 | 0.995>(0.99);
   const [thresholdQ, setThresholdQ] = useState(0.95);
   const [tailSide, setTailSide] = useState<'left' | 'right'>('left');
+  const [hillMetric, setHillMetric] = useState<HillMetricMode>('alpha');
+  const [survivalScale, setSurvivalScale] = useState<SurvivalScaleMode>('log');
+  const [rollingVis, setRollingVis] = useState<RollingSeriesVisibility>({
+    hist: true,
+    normal: true,
+    cf: true,
+    evt: true,
+    es: true,
+  });
 
   const quantContext = useQuantStore((s) => s.quantContext);
   const regimeFilter = useQuantStore((s) => s.regimeFilter);
   const seriesBasis = useQuantStore((s) => s.seriesBasis);
 
   const t = TERMINAL_TOKENS[theme];
-  const xDefaults = useMemo(() => getTerminalXAxisDefaults(theme), [theme]);
-  const yRight = useMemo(() => getRightYAxisDefaults(theme, 'right'), [theme]);
-  const yLeft = useMemo(() => getRightYAxisDefaults(theme, 'left'), [theme]);
   const bars = history.bars;
 
   const model = useMemo(() => {
@@ -54,7 +66,13 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
     );
     const conditioned = quantContext
       ? getConditionedReturns(quantContext, seriesBasis, regimeFilter)
-      : { values: computeLogReturns(closes), dates: bars.map((b) => b.time).slice(1), indices: [], usingFallbackBasis: false, totalBeforeRegime: closes.length - 1 };
+      : {
+          values: computeLogReturns(closes),
+          dates: bars.map((b) => b.time).slice(1),
+          indices: [],
+          usingFallbackBasis: false,
+          totalBeforeRegime: closes.length - 1,
+        };
 
     const dates = conditioned.dates;
     const rets = conditioned.values;
@@ -64,178 +82,104 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
     const varCmp = computeVaRComparison(rets, confidence, thresholdQ);
     const winLen = Math.max(30, Math.min(126, Math.floor(rets.length * 0.6) || 30));
     const rolling = computeRollingVaR(rets, winLen, confidence, thresholdQ);
+    const breachStats = computeRollingBreachStats(rets, rolling, confidence);
     const gpd = fitGPD(losses, thresholdQ);
     const evtRes = computeEVTVaRES(gpd, confidence);
     const hill = computeHillEstimator((tailSide === 'left' ? losses : gains).filter((v) => v > 0));
     const meanExcess = computeMeanExcessPlot(losses, 26);
+    const maxMeThreshold = Math.max(
+      meanExcess.thresholds[meanExcess.thresholds.length - 1] ?? gpd.threshold * 1.3,
+      gpd.threshold * 1.15,
+    );
+    const gpdMeanExcessLine = computeGpdMeanExcessLine(gpd, maxMeThreshold, 20);
+    const survival = computeSurvivalDiagnostics(gpd, confidence, 64);
+    const tailDist = computeTailLossDistribution(losses, gpd, 32);
 
-    const basisLabel = seriesBasis === 'RESIDUAL' && !conditioned.usingFallbackBasis
-      ? `RESIDUAL vs ${quantContext?.benchmarkSymbol ?? '^GSPC'}`
-      : 'RAW';
+    const basisLabel =
+      seriesBasis === 'RESIDUAL' && !conditioned.usingFallbackBasis
+        ? `RESIDUAL vs ${quantContext?.benchmarkSymbol ?? '^GSPC'}`
+        : 'RAW';
     const regimeLabel = formatRegimeLabel(regimeFilter);
 
-    return { dates, rets, losses, varCmp, rolling, gpd, evtRes, hill, meanExcess, nObs: rets.length, basisLabel, regimeLabel };
+    return {
+      dates,
+      rets,
+      losses,
+      varCmp,
+      rolling,
+      breachStats,
+      gpd,
+      evtRes,
+      hill,
+      meanExcess,
+      gpdMeanExcessLine,
+      survival,
+      tailDist,
+      nObs: rets.length,
+      basisLabel,
+      regimeLabel,
+    };
   }, [bars, priceMode, confidence, thresholdQ, tailSide, quantContext, seriesBasis, regimeFilter]);
 
-  const rollingOption = useMemo<EChartsCoreOption>(() => {
-    const breachPts = model.rets
-      .map((r, i) => (model.rolling.breaches[i] ? [i, r] : null))
-      .filter((x): x is [number, number] => x !== null);
-    return {
-      animation: false,
-      legend: { type: 'scroll', top: 2, left: 10, right: 56, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
-      tooltip: {
-        trigger: 'axis',
-        confine: true,
-        backgroundColor: 'transparent',
-        borderWidth: 0,
-        padding: 0,
-        extraCssText: 'box-shadow:none;',
-        formatter: buildTerminalTooltip(theme, (val) => {
-          if (Array.isArray(val)) return typeof val[1] === 'number' ? fmtPct(val[1], 2) : '—';
-          return typeof val === 'number' ? fmtPct(val, 2) : '—';
-        }),
-      },
-      grid: { left: 12, right: 56, top: 28, bottom: 44 },
-      xAxis: { type: 'category', data: model.dates, ...xDefaults },
-      yAxis: {
-        type: 'value',
-        ...yRight,
-        axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(1)}%` },
-      },
-      dataZoom: [
-        { type: 'inside', start: 0, end: 100 },
-        getMinimalDataZoom(theme, 0),
-      ],
-      series: [
-        {
-          name: 'Log Return',
-          type: 'bar',
-          data: model.rets.map((r) => ({
-            value: Number.isFinite(r) ? r : 0,
-            itemStyle: {
-              color: r >= 0
-                ? (theme === 'dark' ? 'rgba(18,184,134,0.42)' : 'rgba(11,122,75,0.38)')
-                : (theme === 'dark' ? 'rgba(240,68,82,0.42)' : 'rgba(201,42,62,0.38)'),
-            },
-          })),
-        },
-        { name: 'Hist VaR', type: 'line', data: model.rolling.histVaR, showSymbol: false, lineStyle: { color: t.textMuted, width: 1.15, type: 'dotted' } },
-        { name: 'Normal VaR', type: 'line', data: model.rolling.paramVaR, showSymbol: false, lineStyle: { color: t.series[3], width: 1.2, type: 'dashed' } },
-        { name: 'Cornish-Fisher', type: 'line', data: model.rolling.cfVaR, showSymbol: false, lineStyle: { color: t.accentPrimary, width: 1.3 } },
-        { name: 'EVT-GPD VaR', type: 'line', data: model.rolling.evtVaR, showSymbol: false, lineStyle: { color: t.neg, width: 1.55 } },
-        { name: 'EVT ES', type: 'line', data: model.rolling.evtES, showSymbol: false, lineStyle: { color: t.series[4], width: 1.2, type: 'dashed' } },
-        {
-          name: 'EVT Breach',
-          type: 'scatter',
-          data: breachPts,
-          symbol: 'triangle',
-          symbolSize: 7,
-          itemStyle: { color: t.neg },
-        },
-      ],
-    };
-  }, [model, t, xDefaults, yRight, theme]);
-
-  const hillOption = useMemo<EChartsCoreOption>(() => ({
-    animation: false,
-    legend: { type: 'scroll', top: 2, left: 10, right: 48, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
-    tooltip: {
-      trigger: 'axis',
-      confine: true,
-      backgroundColor: 'transparent',
-      borderWidth: 0,
-      padding: 0,
-      extraCssText: 'box-shadow:none;',
-      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? val.toFixed(3) : '—')),
-    },
-    grid: { left: 46, right: 48, top: 46, bottom: 26 },
-    xAxis: { type: 'category', data: model.hill.ks.map(String), name: 'k', nameTextStyle: { color: t.textMuted, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...xDefaults },
-    yAxis: [
-      { type: 'value', name: 'α̂(k)', nameGap: 10, nameTextStyle: { color: t.series[3], fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yLeft, splitNumber: 3 },
-      { type: 'value', name: 'ξ̂(k)', nameGap: 10, nameTextStyle: { color: t.accentPrimary, fontSize: 9, fontFamily: TERMINAL_MONO_STACK }, ...yRight, splitLine: { show: false }, splitNumber: 3 },
-    ],
-    series: [
-      { name: 'Tail Index α̂(k)', type: 'line', yAxisIndex: 0, data: model.hill.alpha.map((v) => Number(v.toFixed(3))), showSymbol: false, lineStyle: { color: t.series[3], width: 1.5 } },
-      { name: 'Inverse ξ̂(k)', type: 'line', yAxisIndex: 1, data: model.hill.xi.map((v) => Number(v.toFixed(3))), showSymbol: false, lineStyle: { color: t.accentPrimary, width: 1.3, type: 'dashed' } },
-    ],
-  }), [model.hill, t, xDefaults, yLeft, yRight, theme]);
-
-  const meanExcessOption = useMemo<EChartsCoreOption>(() => ({
-    animation: false,
-    tooltip: {
-      trigger: 'axis',
-      confine: true,
-      backgroundColor: 'transparent',
-      borderWidth: 0,
-      padding: 0,
-      extraCssText: 'box-shadow:none;',
-      formatter: buildTerminalTooltip(
+  const rollingOption = useMemo(
+    () =>
+      buildRollingVarOption({
+        dates: model.dates,
+        rets: model.rets,
+        rolling: model.rolling,
+        breachStats: model.breachStats,
+        visibility: rollingVis,
+        confidence,
         theme,
-        (_val, _name, entry) => {
-          const idx = (entry as { dataIndex?: number }).dataIndex ?? 0;
-          const e = model.meanExcess.meanExcesses[idx];
-          const c = model.meanExcess.counts[idx];
-          return `${(e * 100).toFixed(3)}% (n=${c})`;
-        },
-        (entries) => {
-          const idx = (entries[0] as { dataIndex?: number })?.dataIndex ?? 0;
-          const u = model.meanExcess.thresholds[idx] ?? 0;
-          return `THRESHOLD u = ${(u * 100).toFixed(2)}%`;
-        },
-      ),
-    },
-    grid: { left: 12, right: 56, top: 18, bottom: 24 },
-    xAxis: { type: 'category', data: model.meanExcess.thresholds.map((u) => `${(u * 100).toFixed(2)}%`), ...xDefaults },
-    yAxis: {
-      type: 'value',
-      ...yRight,
-      axisLabel: { ...yRight.axisLabel, formatter: (v: number) => `${(v * 100).toFixed(2)}%` },
-    },
-    series: [
-      {
-        name: 'Mean Excess e(u)',
-        type: 'line',
-        data: model.meanExcess.meanExcesses,
-        symbolSize: 4,
-        lineStyle: { color: t.pos, width: 1.5 },
-        itemStyle: { color: t.pos },
-      },
-    ],
-  }), [model.meanExcess, t, xDefaults, yRight, theme]);
+      }),
+    [model.dates, model.rets, model.rolling, model.breachStats, rollingVis, confidence, theme],
+  );
 
-  const survivalOption = useMemo<EChartsCoreOption>(() => ({
-    animation: false,
-    legend: { type: 'scroll', top: 2, left: 10, right: 44, textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK }, itemWidth: 10, itemHeight: 3 },
-    tooltip: {
-      trigger: 'axis',
-      confine: true,
-      backgroundColor: 'transparent',
-      borderWidth: 0,
-      padding: 0,
-      extraCssText: 'box-shadow:none;',
-      formatter: buildTerminalTooltip(theme, (val) => (typeof val === 'number' ? val.toFixed(4) : '—')),
-    },
-    grid: { left: 12, right: 48, top: 34, bottom: 24 },
-    xAxis: { type: 'category', data: model.gpd.exceedances.map((y) => `${(y * 100).toFixed(2)}%`), ...xDefaults },
-    yAxis: { type: 'value', min: 0, max: 1, ...yRight, splitNumber: 4 },
-    series: [
-      {
-        name: 'Empirical Survival',
-        type: 'scatter',
-        symbolSize: 4,
-        data: model.gpd.empiricalSurvival.map((v) => Number(v.toFixed(4))),
-        itemStyle: { color: t.series[3] },
-      },
-      {
-        name: 'Fitted GPD',
-        type: 'line',
-        showSymbol: false,
-        data: model.gpd.fittedSurvival.map((v) => Number(v.toFixed(4))),
-        lineStyle: { color: t.neg, width: 1.6 },
-      },
-    ],
-  }), [model.gpd, t, xDefaults, yRight, theme]);
+  const hillOption = useMemo(
+    () =>
+      buildHillOption({
+        hill: model.hill,
+        metric: hillMetric,
+        tailSide,
+        theme,
+      }),
+    [model.hill, hillMetric, tailSide, theme],
+  );
+
+  const meanExcessOption = useMemo(
+    () =>
+      buildMeanExcessOption({
+        meanExcess: model.meanExcess,
+        gpd: model.gpd,
+        gpdLine: model.gpdMeanExcessLine,
+        theme,
+      }),
+    [model.meanExcess, model.gpd, model.gpdMeanExcessLine, theme],
+  );
+
+  const survivalOption = useMemo(
+    () =>
+      buildSurvivalOption({
+        survival: model.survival,
+        gpd: model.gpd,
+        scale: survivalScale,
+        confidence,
+        theme,
+      }),
+    [model.survival, model.gpd, survivalScale, confidence, theme],
+  );
+
+  const tailDistOption = useMemo(
+    () =>
+      buildTailDistributionOption({
+        dist: model.tailDist,
+        gpd: model.gpd,
+        varCmp: model.varCmp,
+        confidence,
+        theme,
+      }),
+    [model.tailDist, model.gpd, model.varCmp, confidence, theme],
+  );
 
   const equations: EquationItem[] = [
     {
@@ -271,7 +215,15 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
     },
   ];
 
-  const cLabel = `${(confidence * 100).toFixed(1)}%`;
+  const toggleRollingSeries = (key: keyof RollingSeriesVisibility) => {
+    setRollingVis((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const cLabel = `${(confidence * 100).toFixed(confidence === 0.995 ? 1 : 0)}%`;
+  const bs = model.breachStats;
+  const tailMultiplier =
+    model.varCmp.parametricVaR > 1e-6 ? model.varCmp.evtVaR / model.varCmp.parametricVaR : 1;
+
   return (
     <div className="flex flex-col min-w-0">
       <KpiStrip
@@ -280,10 +232,10 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
           { label: `Normal VaR (${cLabel})`, value: fmtPct(model.varCmp.parametricVaR, 2), sub: `ES ${fmtPct(model.varCmp.parametricES, 2)}`, tone: 'cyan' },
           { label: `Cornish-Fisher`, value: fmtPct(model.varCmp.cornishFisherVaR, 2), sub: `ES ${fmtPct(model.varCmp.cornishFisherES, 2)}`, tone: 'amber' },
           { label: `EVT-GPD VaR`, value: fmtPct(model.varCmp.evtVaR, 2), sub: `ES ${fmtPct(model.varCmp.evtES, 2)}`, tone: 'negative' },
-          { label: 'GPD Shape ξ', value: fmtNum(model.gpd.xi, 3), sub: model.gpd.xi > 0 ? 'Heavy-tail' : 'Light-tail', tone: model.gpd.xi > 0.15 ? 'negative' : 'positive' },
+          { label: 'GPD Shape ξ', value: fmtNum(model.gpd.xi, 3), sub: model.gpd.xi > 0.08 ? 'Heavy-tail' : model.gpd.xi < -0.08 ? 'Light-tail' : 'Exp-like', tone: model.gpd.xi > 0.15 ? 'negative' : 'positive' },
           { label: 'GPD Scale β', value: fmtPct(model.gpd.beta, 3), sub: `n_u = ${model.gpd.nExceed}` },
           { label: 'Threshold u', value: fmtPct(model.gpd.threshold, 2), sub: `${(thresholdQ * 100).toFixed(0)}th pct` },
-          { label: 'Hill α̂', value: fmtNum(model.hill.stableAlpha, 2), sub: `k = ${model.hill.stableK}`, tone: 'cyan' },
+          { label: 'Hill α̂', value: fmtNum(model.hill.stableAlpha, 2), sub: `k* = ${model.hill.stableK}`, tone: 'cyan' },
         ]}
       />
 
@@ -303,12 +255,30 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
             )}
           </div>
         )}
+
         <Panel
           title="Rolling VaR & Expected Shortfall"
-          subtitle={`${model.basisLabel} · ${model.regimeLabel} (N=${model.nObs})`}
+          subtitle={`${model.basisLabel} · ${model.regimeLabel} · EVT Breaches ${bs.evtBreaches}/${bs.effectiveObs} (${fmtPct(bs.evtBreachRate, 2)} vs ${fmtPct(bs.expectedRate, 2)} exp, ${bs.evtRatio.toFixed(2)}×)`}
           noPad
           actions={
             <>
+              <div className="flex flex-wrap items-center gap-1 pr-1.5 border-r border-[var(--border-subtle)]" role="group" aria-label="Toggle rolling VaR curves">
+                <ToggleChip active={rollingVis.hist} onClick={() => toggleRollingSeries('hist')} colorDot={t.textSecondary}>
+                  Hist
+                </ToggleChip>
+                <ToggleChip active={rollingVis.normal} onClick={() => toggleRollingSeries('normal')} colorDot={t.series[3]}>
+                  Norm
+                </ToggleChip>
+                <ToggleChip active={rollingVis.cf} onClick={() => toggleRollingSeries('cf')} colorDot={t.accentPrimary}>
+                  CF
+                </ToggleChip>
+                <ToggleChip active={rollingVis.evt} onClick={() => toggleRollingSeries('evt')} colorDot={t.neg}>
+                  EVT
+                </ToggleChip>
+                <ToggleChip active={rollingVis.es} onClick={() => toggleRollingSeries('es')} colorDot={t.series[4]}>
+                  ES Band
+                </ToggleChip>
+              </div>
               <SegmentedControl<0.95 | 0.99 | 0.995>
                 size="xs"
                 value={confidence}
@@ -337,30 +307,99 @@ export const EvtWorkspace: React.FC<EvtWorkspaceProps> = ({ history, theme, pric
             </>
           }
         >
-          <SyncedChart option={rollingOption} height={340} syncGroup="master-sync" testId="evt-rolling-chart" />
+          <SyncedChart
+            option={rollingOption}
+            height={320}
+            syncGroup="master-sync"
+            exportTitle={`Rolling VaR & ES (${cLabel})`}
+            testId="evt-rolling-chart"
+          />
         </Panel>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-px bg-[var(--bg-seam)]">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-px bg-[var(--bg-seam)]">
           <Panel
             title="Hill Tail Index Plot"
-            subtitle={`Stable plateau α̂ = ${fmtNum(model.hill.stableAlpha, 2)}`}
+            subtitle={`95% CI · plateau k* = ${model.hill.stableK} · α̂ = ${fmtNum(model.hill.stableAlpha, 2)} (ξ̂ = ${fmtNum(model.hill.stableXi, 3)})`}
             noPad
             actions={
-              <div className="flex items-center gap-1">
-                <ToggleChip active={tailSide === 'left'} onClick={() => setTailSide('left')}>Loss</ToggleChip>
-                <ToggleChip active={tailSide === 'right'} onClick={() => setTailSide('right')}>Gain</ToggleChip>
+              <div className="flex items-center gap-1.5">
+                <SegmentedControl<HillMetricMode>
+                  size="xs"
+                  value={hillMetric}
+                  onChange={setHillMetric}
+                  ariaLabel="Hill plot metric"
+                  options={[
+                    { value: 'alpha', label: 'α̂(k)' },
+                    { value: 'xi', label: 'ξ̂(k)' },
+                  ]}
+                />
+                <div className="flex items-center gap-1">
+                  <ToggleChip active={tailSide === 'left'} onClick={() => setTailSide('left')}>Loss</ToggleChip>
+                  <ToggleChip active={tailSide === 'right'} onClick={() => setTailSide('right')}>Gain</ToggleChip>
+                </div>
               </div>
             }
           >
-            <SyncedChart option={hillOption} height={290} testId="evt-hill-chart" />
+            <SyncedChart
+              option={hillOption}
+              height={285}
+              exportTitle="Hill Tail Index Plot"
+              testId="evt-hill-chart"
+            />
           </Panel>
-          <Panel title="Mean Excess Plot" subtitle="Diagnostic linearity check for POT threshold u" noPad>
-            <SyncedChart option={meanExcessOption} height={290} testId="evt-me-chart" />
+
+          <Panel
+            title="Mean Excess Plot e(u)"
+            subtitle={`95% SE band · active u = ${fmtPct(model.gpd.threshold, 2)} · GPD slope ξ = ${fmtNum(model.gpd.xi, 3)}`}
+            noPad
+          >
+            <SyncedChart
+              option={meanExcessOption}
+              height={285}
+              exportTitle="Mean Excess Plot"
+              testId="evt-me-chart"
+            />
           </Panel>
-          <Panel title="GPD Tail Survival Curve" subtitle="Empirical exceedances vs. fitted PWM-MLE GPD" noPad>
-            <SyncedChart option={survivalOption} height={290} testId="evt-survival-chart" />
+
+          <Panel
+            title="GPD Tail Survival Curve S(y)"
+            subtitle={`Empirical vs. PWM-MLE GPD & Exp (ξ=0) benchmark · n_u = ${model.gpd.nExceed}`}
+            noPad
+            actions={
+              <SegmentedControl<SurvivalScaleMode>
+                size="xs"
+                value={survivalScale}
+                onChange={setSurvivalScale}
+                ariaLabel="Survival plot Y-axis scale"
+                options={[
+                  { value: 'log', label: 'Log' },
+                  { value: 'linear', label: 'Linear' },
+                ]}
+              />
+            }
+          >
+            <SyncedChart
+              option={survivalOption}
+              height={285}
+              exportTitle="GPD Tail Survival Curve"
+              testId="evt-survival-chart"
+            />
+          </Panel>
+
+          <Panel
+            title="Left-Tail Loss Distribution & Density"
+            subtitle={`EVT/Normal VaR ratio ${tailMultiplier.toFixed(2)}× · exceedance bins ≥ u highlighted`}
+            noPad
+          >
+            <SyncedChart
+              option={tailDistOption}
+              height={285}
+              exportTitle="Left-Tail Loss Distribution"
+              testId="evt-dist-chart"
+            />
           </Panel>
         </div>
+
         <EquationDrawer equations={equations} />
       </div>
     </div>

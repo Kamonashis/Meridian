@@ -77,7 +77,7 @@ function drawHeaderBanner(
   doc.setFont('courier', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(p.accent[0], p.accent[1], p.accent[2]);
-  doc.text('MERIDIAN QUANT TERMINAL', 16, 16);
+  doc.text('ALEPH QUANT TERMINAL', 16, 16);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
@@ -294,7 +294,7 @@ export function exportActiveWorkspacePdf(
 
   const dateStamp = new Date().toISOString().slice(0, 10);
   const symSafe = state.symbol.replace(/[^A-Z0-9._-]/gi, '_');
-  const filename = `meridian_${symSafe}_${state.workspace.toLowerCase()}_tearsheet_${dateStamp}.pdf`;
+  const filename = `aleph_${symSafe}_${state.workspace.toLowerCase()}_tearsheet_${dateStamp}.pdf`;
   doc.save(filename);
   return filename;
 }
@@ -698,7 +698,7 @@ export function exportExecutiveDossierPdf(
 
   const dateStamp = new Date().toISOString().slice(0, 10);
   const symSafe = state.symbol.replace(/[^A-Z0-9._-]/gi, '_');
-  const filename = `meridian_${symSafe}_executive_risk_dossier_${dateStamp}.pdf`;
+  const filename = `aleph_${symSafe}_executive_risk_dossier_${dateStamp}.pdf`;
   doc.save(filename);
   return filename;
 }

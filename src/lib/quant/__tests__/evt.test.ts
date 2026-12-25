@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeEVTVaRES,
+  computeGpdMeanExcessLine,
   computeHillEstimator,
   computeMeanExcessPlot,
+  computeRollingBreachStats,
+  computeRollingVaR,
+  computeSurvivalDiagnostics,
+  computeTailLossDistribution,
   computeVaRComparison,
   fitGPD,
 } from '../evt';
@@ -37,7 +42,7 @@ describe('evt.ts — VaR/ES Ordering, Hill Tail Index & POT-GPD', () => {
     expect(t99.evtVaR).toBeGreaterThan(t99.parametricVaR);
   });
 
-  it('Hill estimator recovers true Pareto Type I tail index alpha=3.0 (xi=1/3)', () => {
+  it('Hill estimator recovers true Pareto Type I tail index alpha=3.0 (xi=1/3) with valid 95% CIs', () => {
     const rand = createMulberry32(333);
     const trueAlpha = 3.0;
     const samples = Array.from({ length: 3000 }, () => {
@@ -50,7 +55,13 @@ describe('evt.ts — VaR/ES Ordering, Hill Tail Index & POT-GPD', () => {
     for (let i = 0; i < hill.ks.length; i++) {
       const k = hill.ks[i];
       if (k >= 60 && k <= 200) midValues.push(hill.alpha[i]);
+      expect(hill.xiLower[i]).toBeLessThanOrEqual(hill.xi[i] + 1e-12);
+      expect(hill.xiUpper[i]).toBeGreaterThanOrEqual(hill.xi[i] - 1e-12);
+      expect(hill.alphaLower[i]).toBeLessThanOrEqual(hill.alpha[i] + 1e-12);
+      expect(hill.alphaUpper[i]).toBeGreaterThanOrEqual(hill.alpha[i] - 1e-12);
     }
+    expect(hill.plateauStartK).toBeLessThanOrEqual(hill.stableK);
+    expect(hill.stableK).toBeLessThanOrEqual(hill.plateauEndK);
     const avgAlpha = midValues.reduce((a, b) => a + b, 0) / midValues.length;
     expect(Math.abs(avgAlpha - trueAlpha)).toBeLessThan(0.35);
   });
@@ -101,5 +112,68 @@ describe('evt.ts — VaR/ES Ordering, Hill Tail Index & POT-GPD', () => {
 
     const me = computeMeanExcessPlot(losses, 20);
     expect(me.thresholds.length).toBeGreaterThan(5);
+    for (let i = 0; i < me.thresholds.length; i++) {
+      expect(me.ciLower[i]).toBeLessThanOrEqual(me.meanExcesses[i] + 1e-12);
+      expect(me.ciUpper[i]).toBeGreaterThanOrEqual(me.meanExcesses[i] - 1e-12);
+      expect(me.se[i]).toBeGreaterThanOrEqual(0);
+    }
+
+    const line = computeGpdMeanExcessLine(fit, 0.08, 10);
+    expect(line.length).toBe(11);
+    expect(line[0][0]).toBeCloseTo(fit.threshold, 8);
+    expect(line[line.length - 1][1]).toBeGreaterThan(line[0][1]); // upward slope for xi > 0
+  });
+
+  it('survival diagnostics and tail loss distribution produce ordered valid curves and handle empty inputs', () => {
+    const student = createStudentT(777, 4);
+    const rets = Array.from({ length: 600 }, () => 0.012 * student());
+    const losses = rets.map((r) => -r);
+    const gpd = fitGPD(losses, 0.92);
+
+    const surv = computeSurvivalDiagnostics(gpd, 0.99);
+    expect(surv.empiricalPoints.length).toBe(gpd.nExceed);
+    expect(surv.gpdCurve.length).toBeGreaterThan(10);
+    expect(surv.expCurve.length).toBeGreaterThan(10);
+    for (let i = 0; i < surv.empiricalPoints.length; i++) {
+      expect(surv.ciLower[i][1]).toBeLessThanOrEqual(surv.empiricalPoints[i][1] + 1e-12);
+      expect(surv.ciUpper[i][1]).toBeGreaterThanOrEqual(surv.empiricalPoints[i][1] - 1e-12);
+    }
+    expect(surv.varExceedance).not.toBeNull();
+    expect(surv.varSurvivalTarget).toBeGreaterThan(0);
+
+    // GPD survival curve must be monotonically non-increasing
+    for (let i = 1; i < surv.gpdCurve.length; i++) {
+      expect(surv.gpdCurve[i][1]).toBeLessThanOrEqual(surv.gpdCurve[i - 1][1] + 1e-12);
+    }
+
+    const dist = computeTailLossDistribution(losses, gpd, 28);
+    expect(dist.bins.length).toBe(28);
+    expect(dist.normalCurve.length).toBeGreaterThan(30);
+    expect(dist.gpdTailCurve.length).toBeGreaterThan(10);
+    expect(dist.maxDensity).toBeGreaterThan(0);
+
+    // Empty edge cases
+    const emptyFit = fitGPD([], 0.95);
+    expect(computeSurvivalDiagnostics(emptyFit, 0.99).empiricalPoints).toHaveLength(0);
+    expect(computeTailLossDistribution([], emptyFit).bins).toHaveLength(0);
+    expect(computeGpdMeanExcessLine(emptyFit, 0.1)).toHaveLength(0);
+  });
+
+  it('rolling breach stats accurately count warmup bars, breaches, and expected ratios', () => {
+    const randn = createRandn(909);
+    const rets = Array.from({ length: 240 }, () => 0.015 * randn());
+    // Inject 2 extreme crash days inside the post-warmup region
+    rets[200] = -0.09;
+    rets[220] = -0.11;
+    const rolling = computeRollingVaR(rets, 80, 0.99, 0.95);
+    const stats = computeRollingBreachStats(rets, rolling, 0.99);
+
+    expect(stats.warmupBars).toBe(80);
+    expect(stats.effectiveObs).toBe(160);
+    expect(stats.expectedBreaches).toBeCloseTo(1.6, 5);
+    expect(stats.evtBreaches).toBeGreaterThanOrEqual(2);
+    expect(stats.evtRatio).toBeCloseTo(stats.evtBreaches / stats.expectedBreaches, 5);
+    expect(stats.esBreaches).toBeLessThanOrEqual(stats.evtBreaches);
   });
 });
+

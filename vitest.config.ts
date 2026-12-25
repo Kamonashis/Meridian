@@ -12,7 +12,15 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/lib/quant/__tests__/**/*.test.ts', 'src/components/charts/lightweightAdapter.test.ts'],
+    include: [
+      'src/lib/quant/__tests__/**/*.test.ts',
+      'src/components/charts/chartPolish.test.ts',
+      'src/components/charts/lightweightAdapter.test.ts',
+      'src/components/charts/zoomPersistence.test.ts',
+      'src/components/terminal/watchlistSearch.test.ts',
+      'src/lib/terminal/workspace-flow.test.ts',
+      'src/lib/export/backup-bundle.test.ts',
+    ],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'html', 'lcov'],

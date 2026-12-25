@@ -413,7 +413,7 @@ function hpFilter(y: number[], lambda: number): number[] {
 export function decomposeTimeSeries(
   values: number[],
   period = 21,
-  mode: 'additive' | 'multiplicative' = 'additive',
+  mode: 'additive' | 'multiplicative' = 'multiplicative',
 ): DecompositionResult {
   const n = values.length;
   const p = Math.max(4, Math.min(period, Math.floor(n / 3)));

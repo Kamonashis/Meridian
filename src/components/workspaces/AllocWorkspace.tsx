@@ -429,14 +429,19 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
       ...base,
       grid: { top: 24, left: 48, right: 18, bottom: 32, containLabel: false },
       tooltip: {
-        ...buildTerminalTooltip(theme),
+        ...base.tooltip,
         trigger: 'item',
-        formatter: (params: unknown) => {
-          const p = params as { seriesName?: string; name?: string; value?: number[] };
-          const v = p.value ?? [];
-          const sr = v.length >= 3 ? ` · SR ${v[2].toFixed(2)}` : '';
-          return `<div style="font-family:${TERMINAL_MONO_STACK};font-size:11px"><b>${p.name || p.seriesName}</b><br/>Vol: ${v[0]?.toFixed(2)}% · Ret: ${v[1]?.toFixed(2)}%${sr}</div>`;
-        },
+        formatter: buildTerminalTooltip(
+          theme,
+          (val) => {
+            const v = Array.isArray(val) ? val : [];
+            const vol = typeof v[0] === 'number' && Number.isFinite(v[0]) ? `${v[0].toFixed(2)}%` : '—';
+            const ret = typeof v[1] === 'number' && Number.isFinite(v[1]) ? `${v[1].toFixed(2)}%` : '—';
+            const sr = v.length >= 3 && typeof v[2] === 'number' && Number.isFinite(v[2]) ? ` · SR ${v[2].toFixed(2)}` : '';
+            return `Vol ${vol} · Ret ${ret}${sr}`;
+          },
+          (entries) => entries[0]?.name || entries[0]?.seriesName || 'Portfolio',
+        ),
       },
       xAxis: {
         type: 'value',
@@ -509,13 +514,22 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
       ...base,
       grid: { top: 8, left: 66, right: 14, bottom: 48 },
       tooltip: {
-        ...buildTerminalTooltip(theme),
+        ...base.tooltip,
         trigger: 'item',
-        formatter: (params: unknown) => {
-          const p = params as { value: [number, number, number] };
-          const [cx, cy, val] = p.value;
-          return `<div style="font-family:${TERMINAL_MONO_STACK};font-size:11px">${syms[cy]} × ${syms[cx]}<br/>ρ = <b>${val.toFixed(2)}</b></div>`;
-        },
+        formatter: buildTerminalTooltip(
+          theme,
+          (val) => {
+            const v = Array.isArray(val) ? val : [];
+            const corr = typeof v[2] === 'number' && Number.isFinite(v[2]) ? v[2].toFixed(2) : '—';
+            return `ρ = ${corr}`;
+          },
+          (entries) => {
+            const v = Array.isArray(entries[0]?.value) ? entries[0].value : [];
+            const cx = typeof v[0] === 'number' ? v[0] : -1;
+            const cy = typeof v[1] === 'number' ? v[1] : -1;
+            return `${syms[cy] ?? '—'} × ${syms[cx] ?? '—'}`;
+          },
+        ),
       },
       xAxis: {
         type: 'category',
@@ -570,9 +584,13 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
       ...base,
       grid: { top: 24, left: 42, right: 16, bottom: syms.length > 7 ? 44 : 26 },
       tooltip: {
-        ...buildTerminalTooltip(theme),
+        ...base.tooltip,
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
+        formatter: buildTerminalTooltip(theme, (val) => {
+          const num = Number(val);
+          return Number.isFinite(num) ? `${num.toFixed(2)}%` : '—';
+        }),
       },
       xAxis: {
         type: 'category',
@@ -636,8 +654,13 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
       },
       grid: { top: 28, left: 48, right: 54, bottom: 26 },
       tooltip: {
-        ...buildTerminalTooltip(theme),
+        ...base.tooltip,
         trigger: 'axis',
+        formatter: buildTerminalTooltip(theme, (val) => {
+          const num = Number(val);
+          if (!Number.isFinite(num)) return '—';
+          return wfMetric === 'equity' ? `${num.toFixed(2)}x` : `${num.toFixed(2)}%`;
+        }),
       },
       xAxis: {
         ...getTerminalXAxisDefaults(theme),
@@ -971,11 +994,11 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
           </KpiStrip>
 
           {/* Row 1: Efficient Frontier & HRP Dendrogram */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-px bg-[var(--bg-seam)]">
             <TerminalPanel
               title="25-Point Efficient Frontier & Optimizers"
               subtitle={`Cap ${Math.round(analysis.maxWeightCap * 100)}% · RF ${fmtPct(analysis.riskFreeRate, 1)}`}
-              className="xl:col-span-7"
+              className="lg:col-span-7"
             >
               <SyncedChart option={frontierOption} height={300} syncGroup={false} theme={theme} />
             </TerminalPanel>
@@ -983,7 +1006,7 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
             <TerminalPanel
               title={`HRP Merge Dendrogram (${allocConfig.linkage})`}
               subtitle="d = sqrt(0.5 * (1 - rho))"
-              className="xl:col-span-5"
+              className="lg:col-span-5"
             >
               <HrpDendrogramSvg
                 nodes={analysis.hrp.nodes}
@@ -996,11 +1019,11 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
           </div>
 
           {/* Row 2: Quasi-Diagonalized Correlation & Weight vs Risk Contribution */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-px bg-[var(--bg-seam)]">
             <TerminalPanel
               title="Quasi-Diagonalized Correlation Matrix"
               subtitle="Ordered by HRP tree traversal"
-              className="xl:col-span-5"
+              className="lg:col-span-5"
             >
               <SyncedChart option={heatmapOption} height={320} syncGroup={false} theme={theme} />
             </TerminalPanel>
@@ -1008,7 +1031,7 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
             <TerminalPanel
               title={`Weight vs Risk Contribution (${activePort.label})`}
               subtitle={`Max RC dev ${(activePort.maxRcDeviation * 100).toFixed(2)}% vol`}
-              className="xl:col-span-7"
+              className="lg:col-span-7"
             >
               <SyncedChart option={rcBarOption} height={320} syncGroup={false} theme={theme} />
             </TerminalPanel>
@@ -1068,7 +1091,7 @@ export const AllocWorkspace: React.FC<AllocWorkspaceProps> = ({ multi, loading, 
                 <button
                   type="button"
                   onClick={handleSendToStress}
-                  className="h-5 px-2 bg-[var(--accent-primary-soft)] border border-[var(--accent-primary)] text-[var(--accent-primary)] font-mono text-[10px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-[var(--accent-primary)] hover:text-[#08090B] transition-colors whitespace-nowrap"
+                  className="h-5 px-2 bg-[var(--accent-primary-soft)] border border-[var(--accent-primary)] text-[var(--accent-primary)] font-mono text-[10px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] transition-colors whitespace-nowrap"
                 >
                   Send to STRESS <ArrowUpRight className="h-3 w-3" />
                 </button>

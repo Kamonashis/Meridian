@@ -161,9 +161,12 @@ export const CreditWorkspace: React.FC<CreditWorkspaceProps> = ({ creditData, lo
       },
       grid: { top: 30, left: 46, right: 16, bottom: 26 },
       tooltip: {
-        ...buildTerminalTooltip(theme),
+        ...base.tooltip,
         trigger: 'axis',
-        valueFormatter: (v: unknown) => (typeof v === 'number' ? `${v.toFixed(2)}%` : '—'),
+        formatter: buildTerminalTooltip(theme, (val) => {
+          const num = Array.isArray(val) ? Number(val[val.length - 1]) : Number(val);
+          return Number.isFinite(num) ? `${num.toFixed(2)}%` : '—';
+        }),
       },
       xAxis: {
         ...getTerminalXAxisDefaults(theme),
@@ -204,8 +207,13 @@ export const CreditWorkspace: React.FC<CreditWorkspaceProps> = ({ creditData, lo
       ...base,
       grid: { top: 20, left: 46, right: 54, bottom: 26 },
       tooltip: {
-        ...buildTerminalTooltip(theme),
+        ...base.tooltip,
         trigger: 'axis',
+        formatter: buildTerminalTooltip(theme, (val, sName) => {
+          const num = Number(val);
+          if (!Number.isFinite(num)) return '—';
+          return sName.includes('Slope') ? `${num.toFixed(1)} bp` : num.toFixed(2);
+        }),
       },
       xAxis: {
         ...getTerminalXAxisDefaults(theme),
@@ -274,8 +282,13 @@ export const CreditWorkspace: React.FC<CreditWorkspaceProps> = ({ creditData, lo
       },
       grid: { top: spreadMode === 'ratios' ? 28 : 20, left: 46, right: 48, bottom: 26 },
       tooltip: {
-        ...buildTerminalTooltip(theme),
+        ...base.tooltip,
         trigger: 'axis',
+        formatter: buildTerminalTooltip(theme, (val) => {
+          const num = Number(val);
+          if (!Number.isFinite(num)) return '—';
+          return spreadMode === 'zscore' ? `${num.toFixed(2)}σ` : num.toFixed(2);
+        }),
       },
       xAxis: {
         ...getTerminalXAxisDefaults(theme),
@@ -334,8 +347,13 @@ export const CreditWorkspace: React.FC<CreditWorkspaceProps> = ({ creditData, lo
       ...base,
       grid: { top: 20, left: 46, right: 48, bottom: 26 },
       tooltip: {
-        ...buildTerminalTooltip(theme),
+        ...base.tooltip,
         trigger: 'axis',
+        formatter: buildTerminalTooltip(theme, (val) => {
+          const num = Number(val);
+          if (!Number.isFinite(num)) return '—';
+          return mertonTab === 'dd' ? `${num.toFixed(2)}σ` : `${num.toFixed(0)} bp`;
+        }),
       },
       xAxis: {
         ...getTerminalXAxisDefaults(theme),
@@ -507,7 +525,7 @@ export const CreditWorkspace: React.FC<CreditWorkspaceProps> = ({ creditData, lo
           <button
             type="button"
             onClick={enableSandboxWithSample}
-            className="h-5 px-2 border border-[var(--warn)] bg-[var(--bg-panel)] text-[var(--warn)] font-mono text-[10px] font-semibold cursor-pointer hover:bg-[var(--warn)] hover:text-[#08090B]"
+            className="h-5 px-2 border border-[var(--warn)] bg-[var(--bg-panel)] text-[var(--warn)] font-mono text-[10px] font-semibold cursor-pointer hover:bg-[var(--warn)] hover:text-[var(--text-on-accent)]"
           >
             Enable Merton Sandbox
           </button>

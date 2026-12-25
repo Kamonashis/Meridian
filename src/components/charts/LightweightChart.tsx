@@ -32,14 +32,27 @@ import { Maximize2, Minimize2, Minus, Plus, RotateCcw } from 'lucide-react';
 import type { ThemeMode } from '../../lib/quant/types';
 import { TERMINAL_MONO_STACK, TERMINAL_TOKENS } from '../../lib/charts/terminal-theme';
 import { useChartRegistry } from '../../providers/ChartRegistryProvider';
+import { useCrosshairSync } from '../../providers/CrosshairSyncProvider';
+import {
+  clearLightweightZoom,
+  computeSavedBarZoom,
+  getLightweightZoom,
+  restoreLogicalRangeFromBarZoom,
+  saveLightweightZoom,
+  subscribeZoomScopeReset,
+} from './zoomPersistence';
 import {
   canIncrementalUpdate,
+  computeLatestAnchoredLogicalRange,
   detectIntraday,
   formatLightweightTime,
+  hasRenderablePoints,
+  timeSortKey,
   timeToKey,
   type RegimeBand,
   type VerticalMarkerLine,
 } from './lightweightAdapter';
+import { wheelDeltaToZoomFactor } from './chartZoom';
 import {
   broadcastCrosshairTime,
   broadcastLogicalRange,
@@ -291,6 +304,7 @@ function buildChartOptions(
       minBarSpacing: 0.5,
       fixLeftEdge: false,
       fixRightEdge: false,
+      rightBarStaysOnScroll: true,
       shiftVisibleRangeOnNewBar: true,
     },
     handleScroll: {
@@ -301,7 +315,7 @@ function buildChartOptions(
     },
     handleScale: {
       axisPressedMouseMove: { time: true, price: true },
-      mouseWheel: true,
+      mouseWheel: false,
       pinch: true,
     },
     kineticScroll: {
@@ -488,8 +502,9 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
   id,
 }) => {
   const reactId = useId();
-  const resolvedId = chartId || id || reactId;
+  const resolvedId = chartId || id || testId || reactId;
   const registry = useChartRegistry();
+  const crosshairSync = useCrosshairSync();
 
   const [docTheme, setDocTheme] = useState<ThemeMode>(readDocumentTheme);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -518,6 +533,8 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
   const hudSubRef = useRef<HTMLSpanElement | null>(null);
   const hudValRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
   const valueLookupRef = useRef<Map<string, number>>(new Map());
+  const axisTimesRef = useRef<Time[]>([]);
+  const axisMsRef = useRef<number[]>([]);
   const lastDataKeyRef = useRef<string | undefined>(undefined);
   const hasFittedRef = useRef(false);
   const hasSizedRef = useRef(false);
@@ -547,7 +564,7 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
   }, [series]);
   isIntradayRef.current = isIntraday;
 
-  const hasData = useMemo(() => series.some((s) => s.data.length > 0), [series]);
+  const hasData = useMemo(() => series.some((s) => hasRenderablePoints(s.data)), [series]);
 
   // Track `<html class="dark">` dynamically if no explicit theme override
   useEffect(() => {
@@ -603,7 +620,7 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
         hasSizedRef.current = true;
         suppressZoomMarkRef.current = true;
         chart.resize(w, h);
-        if ((wasZero || !isUserZoomedRef.current) && seriesRef.current.some((s) => s.data.length > 0)) {
+        if ((wasZero || !isUserZoomedRef.current) && seriesRef.current.some((s) => hasRenderablePoints(s.data))) {
           chart.timeScale().fitContent();
           hasFittedRef.current = true;
         }
@@ -618,7 +635,10 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
       const list = seriesRef.current;
       if (!param.time) {
         updateHudFromLatest();
-        if (syncGroup) broadcastCrosshairTime(syncGroup, resolvedId, null);
+        if (syncGroup) {
+          broadcastCrosshairTime(syncGroup, resolvedId, null);
+          crosshairSync?.clearTime(resolvedId);
+        }
         return;
       }
 
@@ -639,6 +659,7 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
 
       if (syncGroup) {
         broadcastCrosshairTime(syncGroup, resolvedId, param.time);
+        crosshairSync?.emitTime(resolvedId, timeSortKey(param.time) * 1000, isIntradayRef.current);
       }
     };
     chart.subscribeCrosshairMove(onCrosshair);
@@ -647,11 +668,23 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
       if (!range) return;
       if (suppressZoomMarkRef.current) return;
       isUserZoomedRef.current = true;
+      let maxLen = 0;
+      for (const s of seriesRef.current) {
+        if (s.data.length > maxLen) maxLen = s.data.length;
+      }
+      if (maxLen >= 2) {
+        saveLightweightZoom(resolvedId, computeSavedBarZoom(range, maxLen));
+      }
       if (syncGroup) {
         broadcastLogicalRange(syncGroup, resolvedId, range as never);
       }
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(onLogicalRange);
+
+    const unsubscribeScopeReset = subscribeZoomScopeReset(() => {
+      isUserZoomedRef.current = false;
+      hasFittedRef.current = false;
+    });
 
     const unregisterSync = syncGroup
       ? registerSyncParticipant(syncGroup, {
@@ -665,7 +698,57 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
         })
       : undefined;
 
+    const unregisterGlobal =
+      syncGroup && crosshairSync
+        ? crosshairSync.registerLightweight({
+            id: resolvedId,
+            getAxisMs: () => axisMsRef.current,
+            onSyncHover: (idx) => {
+              const targetTime = axisTimesRef.current[idx];
+              const firstId = seriesRef.current[0]?.id;
+              const anchor = firstId ? tracksRef.current.get(firstId)?.api ?? null : null;
+              if (!targetTime || !anchor) return;
+              const val = valueLookupRef.current.get(timeToKey(targetTime)) ?? 0;
+              chart.setCrosshairPosition(val, targetTime, anchor);
+              if (hudTimeRef.current) {
+                hudTimeRef.current.textContent = formatLightweightTime(targetTime, isIntradayRef.current);
+              }
+            },
+            onSyncClear: () => {
+              chart.clearCrosshairPosition();
+              updateHudFromLatest();
+            },
+          })
+        : undefined;
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.shiftKey || e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      const list = seriesRef.current;
+      let maxLen = 0;
+      for (const s of list) {
+        if (s.data.length > maxLen) maxLen = s.data.length;
+      }
+      if (maxLen <= 0) return;
+
+      const ts = chart.timeScale();
+      const range = ts.getVisibleLogicalRange();
+      if (!range) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const factor = wheelDeltaToZoomFactor(e.deltaY, e.deltaMode);
+      const next = computeLatestAnchoredLogicalRange(range, maxLen, factor);
+      isUserZoomedRef.current = true;
+      saveLightweightZoom(resolvedId, computeSavedBarZoom(next, maxLen));
+      ts.setVisibleLogicalRange(next);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false, capture: true });
+
     return () => {
+      unsubscribeScopeReset();
+      el.removeEventListener('wheel', onWheel, { capture: true });
+      unregisterGlobal?.();
       unregisterSync?.();
       chart.unsubscribeCrosshairMove(onCrosshair);
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(onLogicalRange);
@@ -677,7 +760,7 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
       chartRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedId, syncGroup]);
+  }, [resolvedId, syncGroup, crosshairSync]);
 
   // Register screenshot capture for PDF/image export
   useEffect(() => {
@@ -765,6 +848,10 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
       ? chart.timeScale().getVisibleLogicalRange()
       : null;
 
+    // Suppress internal range-change callbacks emitted by setData()/update() so dataset switches
+    // never mark user zoom or broadcast transient shrunk ranges across syncGroup siblings.
+    suppressZoomMarkRef.current = true;
+    try {
     // Create or update each series
     for (let i = 0; i < series.length; i++) {
       const def = series[i];
@@ -824,15 +911,21 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
       track.prevFirstKey = times.length > 0 ? timeToKey(times[0]) : null;
       track.prevLastKey = times.length > 0 ? timeToKey(times[times.length - 1]) : null;
 
-      // Sync anchor value lookup table for cross-chart crosshair positioning
+      // Sync anchor value lookup table & global crosshair axis timestamps
       if (i === 0) {
         const lookup = new Map<string, number>();
+        const aTimes: Time[] = [];
+        const aMs: number[] = [];
         for (let k = 0; k < def.data.length; k++) {
           const pt = def.data[k];
           const num = extractNumericValue(pt);
           if (num !== undefined) lookup.set(timeToKey(pt.time), num);
+          aTimes.push(pt.time);
+          aMs.push(timeSortKey(pt.time) * 1000);
         }
         valueLookupRef.current = lookup;
+        axisTimesRef.current = aTimes;
+        axisMsRef.current = aMs;
       }
 
       // Reconcile horizontal price lines
@@ -877,27 +970,34 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
       if (!incomingIds.has(sid)) tracks.delete(sid);
     }
 
-    // Restore user zoom or fit content on first render / dataset switch
+    // Restore user zoom (including across ticker switches on the same interval/range) or fit content
     if (hasData) {
-      suppressZoomMarkRef.current = true;
-      try {
-        if (savedRange) {
-          const barDelta = nextMaxLen - prevMaxLen;
-          const followingLiveEdge = barDelta > 0 && savedRange.to >= prevMaxLen - 1.5;
-          chart.timeScale().setVisibleLogicalRange(
-            followingLiveEdge
-              ? { from: savedRange.from + barDelta, to: savedRange.to + barDelta }
-              : savedRange,
-          );
-        } else if (!hasFittedRef.current || datasetChanged) {
+      if (savedRange) {
+        const barDelta = nextMaxLen - prevMaxLen;
+        const followingLiveEdge = barDelta > 0 && savedRange.to >= prevMaxLen - 1.5;
+        chart.timeScale().setVisibleLogicalRange(
+          followingLiveEdge
+            ? { from: savedRange.from + barDelta, to: savedRange.to + barDelta }
+            : savedRange,
+        );
+      } else if (!hasFittedRef.current || datasetChanged) {
+        const persistedZoom = getLightweightZoom(resolvedId);
+        const restored = persistedZoom
+          ? restoreLogicalRangeFromBarZoom(persistedZoom, nextMaxLen)
+          : null;
+        if (restored) {
+          chart.timeScale().setVisibleLogicalRange(restored);
+          isUserZoomedRef.current = true;
+        } else {
           chart.timeScale().fitContent();
-          hasFittedRef.current = true;
         }
-      } finally {
-        requestAnimationFrame(() => {
-          suppressZoomMarkRef.current = false;
-        });
+        hasFittedRef.current = true;
       }
+    }
+    } finally {
+      requestAnimationFrame(() => {
+        suppressZoomMarkRef.current = false;
+      });
     }
 
     lastDataKeyRef.current = dataKey;
@@ -919,19 +1019,26 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
   const handleZoomStep = useCallback((factor: number) => {
     const chart = chartRef.current;
     if (!chart) return;
+    const list = seriesRef.current;
+    let maxLen = 0;
+    for (const s of list) {
+      if (s.data.length > maxLen) maxLen = s.data.length;
+    }
+    if (maxLen <= 0) return;
     const ts = chart.timeScale();
     const range = ts.getVisibleLogicalRange();
     if (!range) return;
-    const center = (range.from + range.to) / 2;
-    const halfSpan = Math.max(4, ((range.to - range.from) / 2) * factor);
+    const next = computeLatestAnchoredLogicalRange(range, maxLen, factor);
     isUserZoomedRef.current = true;
-    ts.setVisibleLogicalRange({ from: center - halfSpan, to: center + halfSpan });
-  }, []);
+    saveLightweightZoom(resolvedId, computeSavedBarZoom(next, maxLen));
+    ts.setVisibleLogicalRange(next);
+  }, [resolvedId]);
 
   const handleResetZoom = useCallback(() => {
     const chart = chartRef.current;
     if (!chart) return;
     isUserZoomedRef.current = false;
+    clearLightweightZoom(resolvedId);
     suppressZoomMarkRef.current = true;
     chart.priceScale('right').applyOptions({ autoScale: true });
     chart.priceScale('left').applyOptions({ autoScale: true });
@@ -939,7 +1046,7 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
     requestAnimationFrame(() => {
       suppressZoomMarkRef.current = false;
     });
-  }, []);
+  }, [resolvedId]);
 
   const toggleSeriesVisibility = useCallback((sid: string) => {
     setHiddenIds((prev) => {
@@ -1072,10 +1179,14 @@ export const LightweightChart: React.FC<LightweightChartProps> = ({
         style={{ height: canvasHeightStyle }}
         onDoubleClick={handleResetZoom}
         data-testid={testId}
+        data-crosshair-synced={syncGroup && crosshairSync ? 'true' : undefined}
       >
         <div ref={containerRef} className="w-full h-full" />
         {!hasData && (
-          <div className="absolute inset-0 flex items-center justify-center font-mono text-[11px] text-[var(--text-muted)] pointer-events-none">
+          <div
+            data-empty-state="true"
+            className="absolute inset-0 flex items-center justify-center px-4 text-center font-mono text-[11px] text-[var(--text-muted)] pointer-events-none"
+          >
             {emptyMessage ?? 'No data available.'}
           </div>
         )}

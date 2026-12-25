@@ -166,7 +166,7 @@ export const AlertFeedPopover: React.FC = () => {
                   setOpen(false);
                   applyCompoundNav({ workspace: 'ALERT' });
                 }}
-                className="h-5 px-1.5 inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--accent-primary)]/50 bg-[var(--accent-primary-soft)] font-mono text-[9px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer transition-colors"
+                className="h-5 px-1.5 inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--accent-primary)]/50 bg-[var(--accent-primary-soft)] font-mono text-[9px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] cursor-pointer transition-colors"
               >
                 OPEN ALERT
                 <ArrowRight className="h-2.5 w-2.5" />

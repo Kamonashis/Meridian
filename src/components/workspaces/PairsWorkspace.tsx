@@ -572,7 +572,7 @@ export const PairsWorkspace: React.FC<PairsWorkspaceProps> = ({ history, theme }
             />
             <button
               type="submit"
-              className="h-[22px] px-2 rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] font-mono text-[10px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer transition-colors"
+              className="h-[22px] px-2 rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] font-mono text-[10px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] cursor-pointer transition-colors"
             >
               PAIR
             </button>
@@ -652,7 +652,7 @@ export const PairsWorkspace: React.FC<PairsWorkspaceProps> = ({ history, theme }
                 tags: ['pairs', 'stat-arb'],
               });
             }}
-            className="h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 text-[10px] font-mono font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer whitespace-nowrap transition-colors"
+            className="h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 text-[10px] font-mono font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] cursor-pointer whitespace-nowrap transition-colors"
             title="Log pair trade in BLOTTER with frozen entry snapshot"
           >
             Log Pair → BLOTTER
@@ -763,9 +763,9 @@ export const PairsWorkspace: React.FC<PairsWorkspaceProps> = ({ history, theme }
           </KpiStrip>
 
           {/* Main Asymmetric Grid */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-px bg-[var(--bg-seam)]">
             {/* Left Column (8 cols): Hero Pair Paths, paired Z-Score/Beta, Stability Diagnostics */}
-            <div className="xl:col-span-8 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
+            <div className="lg:col-span-8 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
               <TerminalPanel
                 title={`Aligned Pair Paths (${symbol} vs ${pairsLeg2})`}
                 subtitle={`Rebased = 100 · Basis: ${pairsBasis.toUpperCase()} · N=${analysis?.aligned.nObs ?? 0}`}
@@ -848,7 +848,7 @@ export const PairsWorkspace: React.FC<PairsWorkspaceProps> = ({ history, theme }
             </div>
 
             {/* Right Column (4 cols): Econometric Matrix, Breaks & Trade Log */}
-            <div className="xl:col-span-4 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
+            <div className="lg:col-span-4 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
               <TerminalPanel
                 title="Cointegration & Mean-Reversion Matrix"
                 subtitle="MacKinnon (2010) / Osterwald-Lenum"

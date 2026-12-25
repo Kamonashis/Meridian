@@ -61,30 +61,64 @@ export function isZoomStateActive(state: ChartZoomState): boolean {
   return Object.values(state).some((w) => isZoomWindowModified(w));
 }
 
-export function computeSteppedWindow(
+export type ZoomAnchor = 'center' | 'end';
+
+export function wheelDeltaToZoomFactor(deltaY: number, deltaMode = 0): number {
+  if (!Number.isFinite(deltaY) || deltaY === 0) return 1;
+  const scale = deltaMode === 1 ? 16 : deltaMode === 2 ? 100 : 1;
+  const normalized = Math.max(-240, Math.min(240, deltaY * scale));
+  return Math.exp(normalized * 0.0022);
+}
+
+export function computeScaledWindow(
   current: AxisZoomWindow | undefined,
-  direction: 'in' | 'out',
+  factor: number,
+  anchor: ZoomAnchor = 'center',
 ): AxisZoomWindow {
   const curStart = typeof current?.start === 'number' && Number.isFinite(current.start) ? current.start : 0;
   const curEnd = typeof current?.end === 'number' && Number.isFinite(current.end) ? current.end : 100;
   const span = Math.max(1, curEnd - curStart);
-  const center = (curStart + curEnd) / 2;
-  const factor = direction === 'in' ? 0.68 : 1 / 0.68;
-  const nextSpan = Math.max(2, Math.min(100, span * factor));
-  let start = center - nextSpan / 2;
-  let end = center + nextSpan / 2;
-  if (start < 0) {
-    end = Math.min(100, end - start);
-    start = 0;
+  const safeFactor = Number.isFinite(factor) && factor > 0 ? factor : 1;
+  const nextSpan = Math.max(2, Math.min(100, span * safeFactor));
+
+  let start: number;
+  let end: number;
+
+  if (anchor === 'end') {
+    // Keep the latest data point (right edge) fixed when zooming horizontally.
+    end = curEnd >= 99.5 ? 100 : curEnd;
+    start = end - nextSpan;
+    if (start < 0) {
+      end = Math.min(100, end - start);
+      start = 0;
+    }
+  } else {
+    const center = (curStart + curEnd) / 2;
+    start = center - nextSpan / 2;
+    end = center + nextSpan / 2;
+    if (start < 0) {
+      end = Math.min(100, end - start);
+      start = 0;
+    }
+    if (end > 100) {
+      start = Math.max(0, start - (end - 100));
+      end = 100;
+    }
   }
-  if (end > 100) {
-    start = Math.max(0, start - (end - 100));
-    end = 100;
-  }
+
   return {
     start: Number(start.toFixed(3)),
     end: Number(end.toFixed(3)),
   };
+}
+
+export function computeSteppedWindow(
+  current: AxisZoomWindow | undefined,
+  direction: 'in' | 'out',
+  anchor: ZoomAnchor = 'center',
+): AxisZoomWindow {
+  const factor = direction === 'in' ? 0.68 : 1 / 0.68;
+  return computeScaledWindow(current, factor, anchor);
 }
 
 export function applyZoomStepToState(
@@ -98,13 +132,13 @@ export function applyZoomStepToState(
   if (mode === 'x' || mode === 'xy') {
     for (let i = 0; i < Math.max(1, xGroupCount); i++) {
       const k = buildZoomKey('x', i);
-      next[k] = computeSteppedWindow(prev[k], direction);
+      next[k] = computeSteppedWindow(prev[k], direction, 'end');
     }
   }
   if (mode === 'y' || mode === 'xy') {
     for (let i = 0; i < Math.max(1, yGroupCount); i++) {
       const k = buildZoomKey('y', i);
-      next[k] = computeSteppedWindow(prev[k], direction);
+      next[k] = computeSteppedWindow(prev[k], direction, 'center');
     }
   }
   return next;
@@ -199,6 +233,8 @@ export interface EnhanceZoomOptions {
   savedZoom: ChartZoomState;
   theme: ThemeMode;
   showSliders: boolean;
+  /** Disable ECharts native cursor-centered X mousewheel zoom so an external anchored handler controls it. */
+  anchorLatestOnWheel?: boolean;
 }
 
 export interface EnhancedZoomResult {
@@ -206,6 +242,7 @@ export interface EnhancedZoomResult {
   xGroupCount: number;
   yGroupCount: number;
   isCartesian: boolean;
+  xInsideZoomIds: string[];
 }
 
 /**
@@ -220,7 +257,7 @@ export function buildZoomEnhancedOption(
   opts: EnhanceZoomOptions,
 ): EnhancedZoomResult {
   if (!isCartesianOption(rawOption)) {
-    return { option: rawOption, xGroupCount: 0, yGroupCount: 0, isCartesian: false };
+    return { option: rawOption, xGroupCount: 0, yGroupCount: 0, isCartesian: false, xInsideZoomIds: [] };
   }
 
   const opt = rawOption as AnyRecord;
@@ -232,6 +269,8 @@ export function buildZoomEnhancedOption(
 
   const allowX = opts.zoomMode === 'x' || opts.zoomMode === 'xy';
   const allowY = opts.zoomMode === 'y' || opts.zoomMode === 'xy';
+  const allowNativeXWheel = allowX && !opts.anchorLatestOnWheel;
+  const xInsideZoomIds: string[] = [];
 
   const existingDZ = toArray(opt.dataZoom as AnyRecord | AnyRecord[] | undefined);
   const hasExistingXSlider = existingDZ.some(
@@ -269,11 +308,13 @@ export function buildZoomEnhancedOption(
         clone.end = savedX.end ?? 100;
       }
       if (clone.type === 'inside') {
-        clone.id = typeof clone.id === 'string' ? clone.id : `mq_x_in_${safeId}_g0`;
+        const dzId = typeof clone.id === 'string' ? clone.id : `mq_x_in_${safeId}_g0`;
+        clone.id = dzId;
+        xInsideZoomIds.push(dzId);
         if (!clone.xAxisIndex && allXIndices.length > 0) {
           clone.xAxisIndex = allXIndices;
         }
-        clone.zoomOnMouseWheel = allowX;
+        clone.zoomOnMouseWheel = allowNativeXWheel;
         clone.moveOnMouseMove = allowX;
         clone.moveOnMouseWheel = false;
         clone.preventDefaultMouseMove = false;
@@ -304,13 +345,15 @@ export function buildZoomEnhancedOption(
 
   // Ensure horizontal inside zoom exists covering all xAxes
   if (!attachedXInside && allXIndices.length > 0) {
+    const dzId = `mq_x_in_${safeId}_g0`;
+    xInsideZoomIds.push(dzId);
     nextDataZoom.push({
-      id: `mq_x_in_${safeId}_g0`,
+      id: dzId,
       type: 'inside',
       xAxisIndex: allXIndices,
       start: hasSavedX && savedX ? (savedX.start ?? 0) : 0,
       end: hasSavedX && savedX ? (savedX.end ?? 100) : 100,
-      zoomOnMouseWheel: allowX,
+      zoomOnMouseWheel: allowNativeXWheel,
       moveOnMouseMove: allowX,
       moveOnMouseWheel: false,
       preventDefaultMouseMove: false,
@@ -437,5 +480,6 @@ export function buildZoomEnhancedOption(
     xGroupCount: 1,
     yGroupCount: yGridGroups.length,
     isCartesian: true,
+    xInsideZoomIds,
   };
 }

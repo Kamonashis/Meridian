@@ -23,6 +23,7 @@
   --text-muted: #7e889b;
   --accent-primary: #b4690e;
   --accent-primary-soft: rgba(180, 105, 14, 0.10);
+  --text-on-accent: #ffffff;
   --pos: #0b7a4b;
   --pos-soft: rgba(11, 122, 75, 0.10);
   --neg: #c92a3e;
@@ -73,6 +74,7 @@
   --text-muted: #596273;
   --accent-primary: #e5a00d;
   --accent-primary-soft: rgba(229, 160, 13, 0.12);
+  --text-on-accent: #08090b;
   --pos: #12b886;
   --pos-soft: rgba(18, 184, 134, 0.12);
   --neg: #f04452;

@@ -28,23 +28,32 @@ export const WORKSPACES: { id: WorkspaceId; label: string; desc: string; group: 
 interface WorkspaceNavProps {
   active: WorkspaceId;
   onChange: (id: WorkspaceId) => void;
+  orientation?: 'horizontal' | 'vertical';
 }
 
-export const WorkspaceNav: React.FC<WorkspaceNavProps> = ({ active, onChange }) => {
+export const WorkspaceNav: React.FC<WorkspaceNavProps> = ({
+  active,
+  onChange,
+  orientation = 'horizontal',
+}) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const activeTabRef = useRef<HTMLButtonElement | null>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
 
+  const isVertical = orientation === 'vertical';
+
   const updateScrollState = useCallback(() => {
+    if (isVertical) return;
     const el = scrollRef.current;
     if (!el) return;
     const maxScroll = el.scrollWidth - el.clientWidth;
     setCanScrollLeft(el.scrollLeft > 1);
     setCanScrollRight(maxScroll > 1 && el.scrollLeft < maxScroll - 1);
-  }, []);
+  }, [isVertical]);
 
   useEffect(() => {
+    if (isVertical) return;
     const el = scrollRef.current;
     if (!el) return;
     updateScrollState();
@@ -72,7 +81,7 @@ export const WorkspaceNav: React.FC<WorkspaceNavProps> = ({ active, onChange }) 
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('wheel', onWheel);
     };
-  }, [updateScrollState]);
+  }, [isVertical, updateScrollState]);
 
   useEffect(() => {
     activeTabRef.current?.scrollIntoView({
@@ -89,12 +98,73 @@ export const WorkspaceNav: React.FC<WorkspaceNavProps> = ({ active, onChange }) 
     el.scrollBy({ left: dir * delta, behavior: 'smooth' });
   };
 
+  if (isVertical) {
+    return (
+      <nav
+        aria-label="Analytical workspaces"
+        data-testid="workspace-nav-rail"
+        className="hidden lg:flex flex-col w-[124px] shrink-0 border-r border-[var(--bg-seam)] bg-[var(--bg-panel)] select-none sticky top-0 h-[calc(100vh-100px)] min-h-[420px]"
+      >
+        <div className="h-8 px-2.5 flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] shrink-0">
+          <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.07em] text-[var(--text-primary)]">
+            Workspaces
+          </span>
+        </div>
+
+        <div
+          ref={scrollRef}
+          className="flex-1 min-h-0 flex flex-col overflow-y-auto overflow-x-hidden py-0.5 scroll-smooth"
+        >
+          {WORKSPACES.map((ws, idx) => {
+            const isActive = ws.id === active;
+            const showDivider = idx > 0 && ws.group !== WORKSPACES[idx - 1].group;
+            return (
+              <React.Fragment key={ws.id}>
+                {showDivider && (
+                  <span
+                    className="my-1 mx-2.5 h-px bg-[var(--border-subtle)] shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                <button
+                  ref={isActive ? activeTabRef : undefined}
+                  type="button"
+                  onClick={() => onChange(ws.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  title={`${ws.id} — ${ws.desc}`}
+                  className={`relative h-[36px] w-full flex flex-col items-start justify-center px-2.5 text-left shrink-0 transition-colors duration-150 cursor-pointer ${
+                    isActive
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  {isActive && (
+                    <span
+                      className="absolute left-0 top-0 bottom-0 w-[2px] bg-[var(--accent-primary)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="font-mono text-[11px] font-semibold tracking-[0.02em] leading-tight">
+                    {ws.id}
+                  </span>
+                  <span className="w-full text-[9px] font-normal text-[var(--text-muted)] leading-tight truncate">
+                    {ws.desc}
+                  </span>
+                </button>
+              </React.Fragment>
+            );
+          })}
+        </div>
+      </nav>
+    );
+  }
+
   const hasOverflow = canScrollLeft || canScrollRight;
 
   return (
     <nav
       aria-label="Analytical workspaces"
-      className="relative flex items-stretch border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] select-none"
+      className="relative flex lg:hidden items-stretch border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] select-none"
     >
       {hasOverflow && (
         <button
@@ -145,9 +215,6 @@ export const WorkspaceNav: React.FC<WorkspaceNavProps> = ({ active, onChange }) 
                 >
                   <span className="font-mono text-[11px] font-semibold tracking-[0.02em]">
                     {ws.id}
-                  </span>
-                  <span className="hidden 2xl:inline text-[11px] font-normal text-[var(--text-muted)]">
-                    {ws.desc}
                   </span>
                   {isActive && (
                     <span

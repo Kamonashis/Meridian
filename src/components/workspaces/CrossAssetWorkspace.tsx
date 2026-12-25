@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { EChartsCoreOption } from 'echarts';
 import { EquationItem, MultiResponse, ThemeMode } from '../../lib/quant/types';
 import { computeCorrelationMatrix, computeRollingBetaAlpha } from '../../lib/quant/stats';
+import { MACRO_ASSET_SYMBOLS } from '../../lib/quant/macro-correlation';
 import { formatRegimeLabel } from '../../lib/quant/regimes';
 import { LineStyle, type Time } from 'lightweight-charts';
 import { SyncedChart } from '../charts/SyncedChart';
@@ -9,6 +10,7 @@ import { LightweightChart, type LightweightSeriesDef } from '../charts/Lightweig
 import { parseBarTime, toLinePoints } from '../charts/lightweightAdapter';
 import { KpiStrip, Panel, ToggleChip } from '../terminal/Panel';
 import { EquationDrawer } from '../terminal/EquationDrawer';
+import { MacroCorrelationWidget } from '../xasset/MacroCorrelationWidget';
 import { TerminalSkeleton } from '../ui/TerminalSkeleton';
 import { fmtNum, fmtPct } from '../../lib/format';
 import {
@@ -18,7 +20,8 @@ import {
   getDivergingHeatmapPalette,
   getTerminalXAxisDefaults,
 } from '../../lib/charts/terminal-theme';
-import { useQuantStore } from '../../providers/QuantStoreProvider';
+import { useQuantStore, useQuantStoreApi } from '../../providers/QuantStoreProvider';
+import type { LiveTick } from '../../lib/quant/types';
 
 interface CrossAssetWorkspaceProps {
   multi: MultiResponse | null;
@@ -46,22 +49,81 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
 }) => {
   const [corrMethod, setCorrMethod] = useState<'pearson' | 'spearman'>('pearson');
   const [peerInput, setPeerInput] = useState('');
+  const [macroFallback, setMacroFallback] = useState<MultiResponse | null>(null);
+  const [macroFallbackLoading, setMacroFallbackLoading] = useState(false);
   const quantContext = useQuantStore((s) => s.quantContext);
   const regimeFilter = useQuantStore((s) => s.regimeFilter);
   const sendPeerToPairs = useQuantStore((s) => s.sendPeerToPairs);
+  const setSymbol = useQuantStore((s) => s.setSymbol);
+  const storeApi = useQuantStoreApi();
+  const macroTicksKey = useQuantStore((s) => {
+    const syms = [primarySymbol, ...MACRO_ASSET_SYMBOLS];
+    let key = '';
+    for (let i = 0; i < syms.length; i++) {
+      const tk = s.liveTicks[syms[i]];
+      if (tk) key += `${syms[i]}:${tk.price}:${tk.isoTime}|`;
+    }
+    return key;
+  });
+  const macroLiveTicks = useMemo<Record<string, LiveTick>>(() => {
+    if (!macroTicksKey) return {};
+    const all = storeApi.getState().liveTicks;
+    const out: Record<string, LiveTick> = {};
+    for (const sym of [primarySymbol, ...MACRO_ASSET_SYMBOLS]) {
+      if (all[sym]) out[sym] = all[sym];
+    }
+    return out;
+  }, [macroTicksKey, primarySymbol, storeApi]);
 
   const t = TERMINAL_TOKENS[theme];
   const xDefaults = useMemo(() => getTerminalXAxisDefaults(theme), [theme]);
   const seriesColors = theme === 'dark' ? PALETTE_DARK : PALETTE_LIGHT;
 
+  // Ensure 30d macro correlations and 63d rolling factor exposure have sufficient history even on short ranges (5D/1M/3M)
+  const needsMacroFallback = useMemo(() => {
+    if (!multi) return false;
+    const hasAll = MACRO_ASSET_SYMBOLS.every((s) => s === primarySymbol || Boolean(multi.series[s]));
+    const hasBench = benchmark === primarySymbol || Boolean(multi.series[benchmark]);
+    return !hasAll || !hasBench || multi.alignedDates.length < 80;
+  }, [multi, primarySymbol, benchmark]);
+
+  useEffect(() => {
+    if (!needsMacroFallback) return;
+    const controller = new AbortController();
+    setMacroFallbackLoading(true);
+    const fallbackPeers = Array.from(new Set([...MACRO_ASSET_SYMBOLS, benchmark])).join(',');
+    fetch(
+      `/api/market/multi?primary=${encodeURIComponent(primarySymbol)}&peers=${encodeURIComponent(fallbackPeers)}&range=6mo`,
+      { signal: controller.signal },
+    )
+      .then((res) => (res.ok ? (res.json() as Promise<MultiResponse>) : null))
+      .then((data) => {
+        if (!controller.signal.aborted && data) setMacroFallback(data);
+      })
+      .catch(() => {
+        // Ignore abort/network errors gracefully
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setMacroFallbackLoading(false);
+      });
+    return () => controller.abort();
+  }, [needsMacroFallback, primarySymbol, benchmark]);
+
+  const macroMulti = useMemo(() => {
+    if (!needsMacroFallback && multi) return multi;
+    if (macroFallback && macroFallback.primary === primarySymbol) return macroFallback;
+    return multi;
+  }, [needsMacroFallback, multi, macroFallback, primarySymbol]);
+
   const computed = useMemo(() => {
     if (!multi || multi.alignedDates.length === 0) return null;
     const total = multi.alignedDates.length;
     const startIdx = 0;
-    const endIdx = total;
     const winDates = multi.alignedDates;
 
-    const symbols = multi.symbols;
+    // Keep user-configured basket isolated from background macro proxy fetches
+    const allowedBasket = new Set([primarySymbol, benchmark, ...peers]);
+    const symbols = multi.symbols.filter((sym) => allowedBasket.has(sym));
     // Rebased series starting at 100 at window start
     const rebased: Record<string, (number | null)[]> = {};
     for (const sym of symbols) {
@@ -81,9 +143,35 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
         })
       : [];
 
-    const rolling = primSeries && benchSeries
+    const rawRolling = primSeries && benchSeries
       ? computeRollingBetaAlpha(primSeries.logReturns, benchSeries.logReturns, 63, 252)
       : { beta: [], alphaAnnualized: [], rSquared: [] };
+    const rawBetaCount = rawRolling.beta.filter((v): v is number => v !== null).length;
+
+    let rolling = rawRolling;
+    let rollingDates = multi.alignedDates;
+    let rollingUsingFallback = false;
+
+    if (
+      rawBetaCount < 5 &&
+      macroFallback &&
+      macroFallback.primary === primarySymbol &&
+      macroFallback.series[primarySymbol] &&
+      macroFallback.series[activeBench]
+    ) {
+      const fbRolling = computeRollingBetaAlpha(
+        macroFallback.series[primarySymbol].logReturns,
+        macroFallback.series[activeBench].logReturns,
+        63,
+        252,
+      );
+      const fbBetaCount = fbRolling.beta.filter((v): v is number => v !== null).length;
+      if (fbBetaCount > rawBetaCount) {
+        rolling = fbRolling;
+        rollingDates = macroFallback.alignedDates;
+        rollingUsingFallback = true;
+      }
+    }
 
     // Filter correlation return observations by active global regimeFilter if set
     const regimeDateMap = new Map<string, number | null>();
@@ -124,6 +212,8 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
 
     return {
       dates: multi.alignedDates,
+      rollingDates,
+      rollingUsingFallback,
       winDates,
       symbols,
       rebased,
@@ -138,7 +228,7 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
       primWinRet,
       benchWinRet,
     };
-  }, [multi, benchmark, primarySymbol, corrMethod, regimeFilter, quantContext]);
+  }, [multi, macroFallback, benchmark, peers, primarySymbol, corrMethod, regimeFilter, quantContext]);
 
   const handleAddPeer = (e: React.FormEvent) => {
     e.preventDefault();
@@ -161,7 +251,7 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
   }
 
   const lwWinTimes: Time[] = computed.winDates.map((d) => parseBarTime(d) ?? (d as Time));
-  const lwAllTimes: Time[] = computed.dates.map((d) => parseBarTime(d) ?? (d as Time));
+  const lwRollingTimes: Time[] = computed.rollingDates.map((d) => parseBarTime(d) ?? (d as Time));
 
   const rebasedSeries: LightweightSeriesDef[] = computed.symbols.map((sym, idx) => ({
     id: sym,
@@ -189,13 +279,15 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
     },
   ];
 
+  const preserveRollingGaps = !computed.rollingUsingFallback;
+
   const betaSeries: LightweightSeriesDef[] = [
     {
       id: 'beta',
       label: 'Beta(63d)',
       kind: 'line',
       priceScaleId: 'left',
-      data: toLinePoints(lwAllTimes, computed.rolling.beta),
+      data: toLinePoints(lwRollingTimes, computed.rolling.beta, preserveRollingGaps),
       color: t.accentPrimary,
       lineWidth: 2,
       valueFormatter: (v) => fmtNum(v, 2),
@@ -205,7 +297,7 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
       label: 'R²(63d)',
       kind: 'line',
       priceScaleId: 'left',
-      data: toLinePoints(lwAllTimes, computed.rolling.rSquared),
+      data: toLinePoints(lwRollingTimes, computed.rolling.rSquared, preserveRollingGaps),
       color: t.series[3],
       lineWidth: 1,
       lineStyle: LineStyle.Dashed,
@@ -217,7 +309,7 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
       label: 'Alpha(ann)',
       kind: 'line',
       priceScaleId: 'right',
-      data: toLinePoints(lwAllTimes, computed.rolling.alphaAnnualized),
+      data: toLinePoints(lwRollingTimes, computed.rolling.alphaAnnualized, preserveRollingGaps),
       color: t.pos,
       lineWidth: 1,
       priceFormat: { type: 'custom', formatter: (v: number) => `${(v * 100).toFixed(0)}%`, minMove: 0.001 },
@@ -366,18 +458,27 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
             />
             <button
               type="submit"
-              className="h-[22px] rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-semibold text-[var(--accent-primary)] cursor-pointer transition-colors hover:bg-[var(--accent-primary)] hover:text-[#08090B]"
+              className="h-[22px] rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-semibold text-[var(--accent-primary)] cursor-pointer transition-colors hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)]"
             >
               Add
             </button>
           </form>
         </div>
 
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+        <MacroCorrelationWidget
+          multi={macroMulti}
+          primarySymbol={primarySymbol}
+          liveTicks={macroLiveTicks}
+          theme={theme}
+          loading={macroFallbackLoading || multiLoading}
+          onSelectSymbol={setSymbol}
+        />
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-px bg-[var(--bg-seam)]">
           <Panel
             title="Peer & Macro Performance (Rebased = 100)"
             subtitle="Normalized to start of active window"
-            className="xl:col-span-8"
+            className="lg:col-span-8"
             noPad
           >
             <LightweightChart
@@ -385,7 +486,7 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
               height={340}
               theme={theme}
               syncGroup="xasset-sync"
-              dataKey={`${primarySymbol}|${computed.activeBench}|${computed.symbols.join(',')}|rebased`}
+              dataKey={`${primarySymbol}|${computed.activeBench}|${computed.symbols.join(',')}|${computed.winDates.length}|${computed.winDates[0] ?? ''}|rebased`}
               testId="xasset-rebased-chart"
               exportTitle="Peer & Macro Performance"
             />
@@ -393,7 +494,7 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
           <Panel
             title="Dynamic Return Correlation Matrix"
             subtitle={`Regime: ${formatRegimeLabel(regimeFilter)} (N=${computed.corrSampleCount})`}
-            className="xl:col-span-4"
+            className="lg:col-span-4"
             noPad
             actions={
               <>
@@ -418,14 +519,14 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
               height={260}
               theme={theme}
               syncGroup="xasset-sync"
-              dataKey={`${primarySymbol}|${computed.activeBench}|ratio`}
+              dataKey={`${primarySymbol}|${computed.activeBench}|${computed.winDates.length}|${computed.winDates[0] ?? ''}|ratio`}
               testId="xasset-ratio-chart"
               exportTitle="Relative Strength Ratio"
             />
           </Panel>
           <Panel
             title={`Rolling Factor Exposure vs ${computed.activeBench}`}
-            subtitle="63-day Beta, annualized Alpha & R²"
+            subtitle={computed.rollingUsingFallback ? '63-day Beta, annualized Alpha & R² (6M lookback)' : '63-day Beta, annualized Alpha & R²'}
             className="xl:col-span-6"
             noPad
           >
@@ -433,10 +534,11 @@ export const CrossAssetWorkspace: React.FC<CrossAssetWorkspaceProps> = ({
               series={betaSeries}
               height={260}
               theme={theme}
-              syncGroup="xasset-sync"
-              dataKey={`${primarySymbol}|${computed.activeBench}|beta`}
+              syncGroup={computed.rollingUsingFallback ? false : 'xasset-sync'}
+              dataKey={`${primarySymbol}|${computed.activeBench}|${computed.rollingDates.length}|${computed.rollingDates[0] ?? ''}|${computed.rollingUsingFallback ? 'fb' : 'raw'}|beta`}
               leftAxisLabel="β / R²"
               rightAxisLabel="α ann."
+              emptyMessage={macroFallbackLoading ? 'Loading 6M lookback for 63-day rolling regression…' : 'Insufficient overlapping history for 63-day rolling regression.'}
               testId="xasset-beta-chart"
               exportTitle="Rolling Factor Exposure"
             />

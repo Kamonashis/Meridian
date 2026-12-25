@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { Keyboard, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useQuantStore, useQuantStoreApi } from '../../providers/QuantStoreProvider';
+import { getFlowLinks } from '../../lib/terminal/workspace-flow';
 
 const SHORTCUT_ROWS: { keys: string; action: string; group: string }[] = [
   { group: 'Navigation', keys: '/  or  Ctrl+K', action: 'Open Command Palette' },
@@ -11,6 +12,9 @@ const SHORTCUT_ROWS: { keys: string; action: string; group: string }[] = [
   { group: 'Navigation', keys: 'Tab', action: 'Autocomplete active token + space' },
   { group: 'Navigation', keys: 'Enter', action: 'Execute command' },
   { group: 'Navigation', keys: 'Esc', action: 'Close palette, modal, or drawer' },
+  { group: 'Flow', keys: 'J / K', action: 'Next / previous ticker in watchlist' },
+  { group: 'Flow', keys: 'Alt+← / Alt+→', action: 'Navigate workspace history back / forward' },
+  { group: 'Flow', keys: 'Alt+1 … Alt+6', action: 'Jump to linked workspace in Flow ribbon' },
   { group: 'Terminal', keys: 'Shift+T', action: 'Toggle Dark / Light theme' },
   { group: 'Terminal', keys: 'Shift+G', action: 'Toggle TAPE GEX overlays' },
   { group: 'Terminal', keys: '?', action: 'Toggle keyboard shortcuts sheet' },
@@ -98,8 +102,44 @@ export const KeyboardShortcuts: React.FC = () => {
         return;
       }
 
+      // Alt-chord flow navigation (works even outside editable focus)
+      if (e.altKey && !e.metaKey && !e.ctrlKey) {
+        if (key === 'ArrowLeft') {
+          e.preventDefault();
+          state.goBackNav();
+          return;
+        }
+        if (key === 'ArrowRight') {
+          e.preventDefault();
+          state.goForwardNav();
+          return;
+        }
+        if (!inEditable && key >= '1' && key <= '6') {
+          const idx = Number(key) - 1;
+          const links = getFlowLinks(state.workspace);
+          const targetLink = links[idx];
+          if (targetLink) {
+            e.preventDefault();
+            state.setWorkspace(targetLink.id);
+          }
+          return;
+        }
+      }
+
       // Ignore remaining single-key shortcuts while typing in editable controls
       if (inEditable || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (key === 'j' || key === 'J') {
+        e.preventDefault();
+        state.stepWatchlist(1);
+        return;
+      }
+
+      if (key === 'k' || key === 'K') {
+        e.preventDefault();
+        state.stepWatchlist(-1);
+        return;
+      }
 
       if (key === '/') {
         e.preventDefault();

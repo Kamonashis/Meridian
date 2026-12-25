@@ -803,7 +803,7 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
                     setTimeout(() => setAddedToStress(false), 2200);
                   }
                 }}
-                className="flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--series-4)] bg-[var(--bg-control)] px-2 text-[10px] font-mono font-medium text-[var(--series-4)] hover:bg-[var(--series-4)] hover:text-[#08090B] cursor-pointer whitespace-nowrap transition-colors"
+                className="flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--series-4)] bg-[var(--bg-control)] px-2 text-[10px] font-mono font-medium text-[var(--series-4)] hover:bg-[var(--series-4)] hover:text-[var(--text-on-accent)] cursor-pointer whitespace-nowrap transition-colors"
                 title="Add 100 shares of active ticker to STRESS portfolio book"
               >
                 <Briefcase className="h-3 w-3 shrink-0" />
@@ -822,7 +822,7 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
                     sourceWorkspace: 'TAPE',
                   });
                 }}
-                className="flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 text-[10px] font-mono font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer whitespace-nowrap transition-colors"
+                className="flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 text-[10px] font-mono font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] cursor-pointer whitespace-nowrap transition-colors"
                 title="Log trade in BLOTTER with frozen TAPE entry snapshot"
               >
                 Log → BLOTTER
@@ -905,7 +905,7 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-px bg-[var(--bg-seam)]">
           <Panel
             title={showDollarVol ? 'Dollar Turnover' : 'Share Volume'}
-            subtitle="Colored by close vs. open direction"
+            subtitle="Up / down bars"
             noPad
             actions={
               <div className="flex items-center gap-1">
@@ -915,7 +915,7 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
                   </ToggleChip>
                 )}
                 <ToggleChip active={showDollarVol} onClick={() => setShowDollarVol((v) => !v)}>
-                  Dollar Turnover
+                  $ Vol
                 </ToggleChip>
               </div>
             }
@@ -932,7 +932,7 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
           </Panel>
           <Panel
             title="Liquidity & Microstructure"
-            subtitle="Corwin-Schultz spread (bps), Amihud illiquidity & volume Z-score"
+            subtitle="CS (bps), Amihud & Vol Z"
             noPad
           >
             <LightweightChart
@@ -949,7 +949,7 @@ export const TapeWorkspace: React.FC<TapeWorkspaceProps> = ({
           </Panel>
           <Panel
             title="Momentum Oscillators"
-            subtitle="RSI(14) & MACD(12, 26, 9) histogram"
+            subtitle="RSI(14) & MACD(12,26,9)"
             noPad
           >
             <LightweightChart

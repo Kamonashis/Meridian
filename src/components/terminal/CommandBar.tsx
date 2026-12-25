@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { PanelLeft, Radio, Search, Sparkles, WifiOff } from 'lucide-react';
+import { PanelRight, Radio, Search, Sparkles, WifiOff } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { Interval, LiveStreamStatus, ProvenanceStatus, Range, ThemeMode, WorkspaceId } from '../../lib/quant/types';
 import { formatUtcClock } from '../../lib/quant/liveTicks';
@@ -134,36 +134,23 @@ export const CommandBar: React.FC<CommandBarProps> = ({
   return (
     <>
       <header className="flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-3 gap-y-1.5 min-h-[44px] lg:h-11 px-3 py-1 lg:py-0 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-        {/* Left: WL Rail Toggle + Brand Mark + Ticker Command Input + Interval/Range Controls */}
+        {/* Left: Brand Mark + Ticker Command Input + Interval/Range Controls */}
         <div className="flex items-center gap-2 min-w-0">
-          {/* Watchlist Rail toggle (26px height, hairline state border) */}
-          <button
-            type="button"
-            onClick={toggleWatchlist}
-            aria-pressed={isWatchlistOpen}
-            aria-label="Toggle Watchlist Rail"
-            data-testid="watchlist-toggle-button"
-            title="Toggle Watchlist Rail (Ctrl+B or ])"
-            className={`inline-flex items-center gap-1 h-[26px] px-1.5 rounded-[3px] border font-mono text-[10px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150 ${
-              isWatchlistOpen
-                ? 'border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]'
-            }`}
-          >
-            <PanelLeft className="h-3 w-3 shrink-0" />
-            <span>WL</span>
-          </button>
-
-          {/* Monochrome geometric brand mark */}
-          <div className="flex items-center gap-2 shrink-0 select-none pl-0.5">
+          {/* Aleph (ℵ) terminal brand mark */}
+          <div className="flex items-center gap-2 shrink-0 select-none pl-0.5" data-testid="aleph-brand-mark">
             <span
-              className="inline-block h-[14px] w-[14px] border border-[var(--text-primary)] relative shrink-0"
+              className="inline-flex items-center justify-center h-[20px] w-[20px] rounded-[3px] border border-[var(--border-strong)] bg-[var(--bg-control)] text-[var(--accent-primary)] shrink-0"
               aria-hidden="true"
             >
-              <span className="absolute inset-[3px] bg-[var(--accent-primary)]" />
+              <svg viewBox="0 0 32 32" className="h-[15px] w-[15px]" fill="none">
+                <path d="M8.5 7.5 L23.5 24.5" stroke="currentColor" strokeWidth="3.2" strokeLinecap="square" />
+                <path d="M17.8 14.5 C20.6 12.6 22.8 10.6 22.8 7.5" stroke="currentColor" strokeWidth="2.3" strokeLinecap="square" />
+                <path d="M14.2 17.5 C11.4 19.4 9.2 21.4 9.2 24.5" stroke="currentColor" strokeWidth="2.3" strokeLinecap="square" />
+                <path d="M6.6 7.5 H11.2 M20.8 24.5 H25.4 M20.4 7.5 H24.8 M7.2 24.5 H11.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="square" />
+              </svg>
             </span>
-            <span className="font-sans text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--text-primary)] whitespace-nowrap hidden sm:inline">
-              Meridian
+            <span className="font-sans text-[12px] font-semibold uppercase tracking-[0.14em] text-[var(--text-primary)] whitespace-nowrap hidden sm:inline">
+              Aleph
             </span>
           </div>
 
@@ -335,6 +322,22 @@ export const CommandBar: React.FC<CommandBarProps> = ({
           <ShareSnapshotButton />
           <ExportMenu />
           <ThemeToggle theme={theme} onToggle={onToggleTheme} />
+          <button
+            type="button"
+            onClick={toggleWatchlist}
+            aria-pressed={isWatchlistOpen}
+            aria-label="Toggle Watchlist Rail"
+            data-testid="watchlist-toggle-button"
+            title="Toggle Watchlist Rail (Ctrl+B or ])"
+            className={`inline-flex items-center gap-1 h-[26px] px-1.5 rounded-[3px] border font-mono text-[10px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150 ${
+              isWatchlistOpen
+                ? 'border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+            }`}
+          >
+            <PanelRight className="h-3 w-3 shrink-0" />
+            <span>WL</span>
+          </button>
         </div>
       </header>
 

@@ -4,21 +4,39 @@ import type { ECharts, EChartsCoreOption } from 'echarts';
 import { Maximize2, Minimize2, Minus, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { ThemeMode } from '../../lib/quant/types';
 import { useChartRegistry } from '../../providers/ChartRegistryProvider';
+import { useCrosshairSync } from '../../providers/CrosshairSyncProvider';
+import {
+  type AxisTemporalData,
+  extractAxisTemporalData,
+} from '../../lib/charts/crosshairSync';
 import {
   type ChartZoomState,
   type ZoomAxisMode,
   applyZoomStepToState,
   buildZoomEnhancedOption,
   buildZoomKey,
+  computeScaledWindow,
   extractZoomStateFromOption,
   isZoomStateActive,
+  wheelDeltaToZoomFactor,
 } from './chartZoom';
+import { shouldUseNotMerge } from './chartPatch';
+import { hasRenderableEChartsData, polishEChartsOption } from './chartPolish';
+import { subscribeZoomScopeReset } from './zoomPersistence';
+import {
+  enhanceLegendHighlightOption,
+  resolveLegendEventSeriesName,
+} from './legendHighlight';
+import {
+  LegendShaderOverlay,
+  type LegendShaderOverlayHandle,
+} from './LegendShaderOverlay';
 
 export const MASTER_SYNC_GROUP = 'master-sync';
 
 export const ECHARTS_THEME_NAMES: Record<ThemeMode, string> = {
-  dark: 'meridian-dark',
-  light: 'meridian-light',
+  dark: 'aleph-dark',
+  light: 'aleph-light',
 };
 
 export interface TerminalChartTheme {
@@ -242,18 +260,28 @@ export interface SyncedChartProps {
   chartId?: string;
   /** Human-readable chart title used in fullscreen header and PDF export. */
   exportTitle?: string;
+  /** Optional explicit date/timestamp values aligned with the chart's category xAxis (e.g. option expiries behind "15d" labels). */
+  syncTimeValues?: readonly (string | number)[];
+  /** Optional explicit xAxis indices to sync when `syncTimeValues` is supplied. */
+  syncXAxisIndices?: readonly number[];
+  /** Optional maximum gap tolerance in milliseconds for matching sparse temporal series (e.g. options expiries). */
+  syncMaxGapMs?: number;
+  /** Optional callback fired when a sibling chart moves the global crosshair to a matching timestamp on this chart. */
+  onSyncTimeHover?: (dataIndex: number, epochMs: number, instance: ECharts) => void;
+  /** Optional callback fired when a sibling chart clears the global crosshair. */
+  onSyncTimeClear?: (instance: ECharts) => void;
   id?: string;
   className?: string;
   testId?: string;
 }
 
 /**
- * Reusable Apache ECharts wrapper for Meridian Quant Terminal:
+ * Reusable Apache ECharts wrapper for Aleph:
  * - Square (1:1) responsive canvas geometry across all charts
  * - Horizontal & vertical zoom (mousewheel, drag-pan, XY/X/Y lock, +/- buttons, toggleable sliders)
  * - Fullscreen expand/collapse without tearing down the chart instance or losing zoom state
  * - Preserves X and Y zoom windows continuously across live WebSocket tick updates
- * - Registers & switches `meridian-dark` / `meridian-light` themes dynamically
+ * - Registers & switches `aleph-dark` / `aleph-light` themes dynamically
  * - Registers live instance with `ChartRegistryProvider` for crisp 2x native PNG export
  */
 export const SyncedChart: React.FC<SyncedChartProps> = ({
@@ -268,27 +296,42 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
   onChartReady,
   chartId,
   exportTitle,
+  syncTimeValues,
+  syncXAxisIndices,
+  syncMaxGapMs,
+  onSyncTimeHover,
+  onSyncTimeClear,
   id,
   className = '',
   testId,
 }) => {
   const autoId = useId();
   const registry = useChartRegistry();
+  const crosshairSync = useCrosshairSync();
   const resolvedId = chartId || testId || autoId;
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<ECharts | null>(null);
+  const shaderOverlayRef = useRef<LegendShaderOverlayHandle | null>(null);
+  const hoveredLegendSeriesRef = useRef<string | null>(null);
   const zoomStateRef = useRef<ChartZoomState>({});
+  const appliedOptionRef = useRef<EChartsCoreOption | null>(null);
   const applyingOptionRef = useRef(false);
   const zoomCbRef = useRef(onDataZoom);
   const readyCbRef = useRef(onChartReady);
+  const syncMaxGapRef = useRef(syncMaxGapMs);
+  const onSyncHoverRef = useRef(onSyncTimeHover);
+  const onSyncClearRef = useRef(onSyncTimeClear);
   const axisCountsRef = useRef<{ x: number; y: number }>({ x: 1, y: 1 });
+  const xInsideZoomIdsRef = useRef<string[]>([]);
+  const isCartesianRef = useRef(false);
 
   const [docTheme, setDocTheme] = useState<ThemeMode>(readDocumentTheme);
   const activeTheme: ThemeMode = theme ?? docTheme;
   const activeThemeRef = useRef<ThemeMode>(activeTheme);
 
-  const [zoomMode, setZoomMode] = useState<ZoomAxisMode>('xy');
+  const [zoomMode, setZoomMode] = useState<ZoomAxisMode>('x');
+  const zoomModeRef = useRef<ZoomAxisMode>(zoomMode);
   const [slidersOpen, setSlidersOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [zoomSummary, setZoomSummary] = useState('');
@@ -296,25 +339,45 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
 
   const effectiveShowSliders = slidersOpen || isFullscreen;
 
-  const enhanced = useMemo(
-    () =>
-      buildZoomEnhancedOption(option, {
-        chartId: resolvedId,
-        zoomMode,
-        savedZoom: zoomStateRef.current,
-        theme: activeTheme,
-        showSliders: effectiveShowSliders,
-      }),
-    [option, resolvedId, zoomMode, activeTheme, effectiveShowSliders],
-  );
+  const hasRenderableData = useMemo(() => hasRenderableEChartsData(option), [option]);
+  const isEmptyState = Boolean(emptyMessage) || (!loading && !hasRenderableData);
+
+  const enhanced = useMemo(() => {
+    const zoomed = buildZoomEnhancedOption(option, {
+      chartId: resolvedId,
+      zoomMode,
+      savedZoom: zoomStateRef.current,
+      theme: activeTheme,
+      showSliders: effectiveShowSliders,
+      anchorLatestOnWheel: true,
+    });
+    return {
+      ...zoomed,
+      option: polishEChartsOption(enhanceLegendHighlightOption(zoomed.option)),
+    };
+  }, [option, resolvedId, zoomMode, activeTheme, effectiveShowSliders]);
 
   axisCountsRef.current = { x: enhanced.xGroupCount || 1, y: enhanced.yGroupCount || 1 };
+  xInsideZoomIdsRef.current = enhanced.xInsideZoomIds;
+  isCartesianRef.current = enhanced.isCartesian;
+  zoomModeRef.current = zoomMode;
 
   const optionRef = useRef<EChartsCoreOption>(enhanced.option);
   optionRef.current = enhanced.option;
   zoomCbRef.current = onDataZoom;
   readyCbRef.current = onChartReady;
+  syncMaxGapRef.current = syncMaxGapMs;
+  onSyncHoverRef.current = onSyncTimeHover;
+  onSyncClearRef.current = onSyncTimeClear;
   activeThemeRef.current = activeTheme;
+
+  const temporalData = useMemo<AxisTemporalData | null>(
+    () => (syncGroup === false ? null : extractAxisTemporalData(option, syncTimeValues, syncXAxisIndices)),
+    [option, syncGroup, syncTimeValues, syncXAxisIndices],
+  );
+  const temporalDataRef = useRef<AxisTemporalData | null>(temporalData);
+  temporalDataRef.current = temporalData;
+  const hasTemporalSync = Boolean(crosshairSync && syncGroup !== false && temporalData);
 
   const resolvedTitle = useMemo(
     () => inferChartTitle(option, exportTitle, testId, resolvedId),
@@ -339,11 +402,15 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
       savedZoom: nextState,
       theme: activeTheme,
       showSliders: effectiveShowSliders,
+      anchorLatestOnWheel: true,
     });
+    xInsideZoomIdsRef.current = rebuilt.xInsideZoomIds;
+    isCartesianRef.current = rebuilt.isCartesian;
     optionRef.current = rebuilt.option;
     applyingOptionRef.current = true;
     try {
       inst.setOption(rebuilt.option, { notMerge: true, lazyUpdate: false });
+      appliedOptionRef.current = rebuilt.option;
     } finally {
       applyingOptionRef.current = false;
     }
@@ -359,6 +426,14 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
     applyZoomStateNow({});
     zoomCbRef.current?.(0, 100);
   }, [applyZoomStateNow]);
+
+  // Clear saved zoom only when global interval|range scope changes (ticker switches keep zoom)
+  useEffect(() => {
+    return subscribeZoomScopeReset(() => {
+      zoomStateRef.current = {};
+      syncZoomUiState({});
+    });
+  }, [syncZoomUiState]);
 
   // Escape exits fullscreen cleanly
   useEffect(() => {
@@ -406,7 +481,7 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
   // Initialize / re-initialize ECharts instance on theme or syncGroup change only
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || emptyMessage) return;
+    if (!el || isEmptyState) return;
 
     ensureTerminalThemesRegistered();
 
@@ -416,10 +491,52 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
     });
     chartRef.current = instance;
 
-    if (syncGroup) {
+    const useNativeConnect = Boolean(syncGroup && !hasTemporalSync);
+    if (useNativeConnect && syncGroup) {
       instance.group = syncGroup;
       syncGroupCounts.set(syncGroup, (syncGroupCounts.get(syncGroup) ?? 0) + 1);
       echarts.connect(syncGroup);
+    }
+
+    const unregisterCrosshair =
+      hasTemporalSync && crosshairSync
+        ? crosshairSync.registerECharts({
+            id: resolvedId,
+            instance,
+            getTemporalData: () => temporalDataRef.current,
+            getMaxGapMs: () => syncMaxGapRef.current,
+            onSyncHover: (idx, ms, inst) => {
+              if (!onSyncHoverRef.current) return false;
+              onSyncHoverRef.current(idx, ms, inst);
+              return true;
+            },
+            onSyncClear: (inst) => onSyncClearRef.current?.(inst),
+          })
+        : undefined;
+
+    const handleAxisPointerEmit = (evt: unknown) => {
+      if (!crosshairSync || !hasTemporalSync || applyingOptionRef.current) return;
+      const axesInfo = (evt as { axesInfo?: { axisDim?: string; axisIndex?: number; value?: unknown }[] })?.axesInfo;
+      if (!axesInfo || axesInfo.length === 0) return;
+      const temporal = temporalDataRef.current;
+      if (!temporal) return;
+      const matchingAxis = axesInfo.find(
+        (info) => (info.axisDim ?? 'x') === 'x' && temporal.xAxisIndices.includes(info.axisIndex ?? 0),
+      );
+      if (!matchingAxis || typeof matchingAxis.value !== 'number') return;
+      const idx = Math.round(matchingAxis.value);
+      const ms = temporal.axisMs[idx];
+      if (Number.isFinite(ms)) {
+        crosshairSync.emitTime(resolvedId, ms, temporal.hasTime);
+      }
+    };
+    const handleGlobalOutEmit = () => {
+      if (!crosshairSync || !hasTemporalSync) return;
+      crosshairSync.clearTime(resolvedId);
+    };
+    if (hasTemporalSync) {
+      instance.on('updateAxisPointer', handleAxisPointerEmit);
+      instance.on('globalout', handleGlobalOutEmit);
     }
 
     registry?.register(
@@ -446,13 +563,41 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
       if (bounds) {
         zoomCbRef.current?.(bounds[0], bounds[1]);
       }
+      shaderOverlayRef.current?.refresh();
     };
     instance.on('datazoom', handleZoom as unknown as (...args: unknown[]) => void);
+
+    const handleLegendHighlight = (params: unknown) => {
+      if (applyingOptionRef.current || instance.isDisposed()) return;
+      const seriesName = resolveLegendEventSeriesName(params);
+      if (!seriesName) return;
+      hoveredLegendSeriesRef.current = seriesName;
+      shaderOverlayRef.current?.highlightSeries(instance, seriesName);
+    };
+    const handleLegendDownplay = (params: unknown) => {
+      if (instance.isDisposed()) return;
+      const seriesName = resolveLegendEventSeriesName(params);
+      if (!seriesName) return;
+      if (hoveredLegendSeriesRef.current && hoveredLegendSeriesRef.current !== seriesName) {
+        return;
+      }
+      hoveredLegendSeriesRef.current = null;
+      shaderOverlayRef.current?.clearHighlight();
+    };
+    const handleLegendClear = () => {
+      hoveredLegendSeriesRef.current = null;
+      shaderOverlayRef.current?.clearHighlight();
+    };
+    instance.on('highlight', handleLegendHighlight);
+    instance.on('downplay', handleLegendDownplay);
+    instance.on('legendselectchanged', handleLegendClear);
+    instance.on('globalout', handleLegendClear);
 
     // Apply latest enhanced option (with saved zoom state already injected)
     applyingOptionRef.current = true;
     try {
       instance.setOption(optionRef.current, { notMerge: true, lazyUpdate: false });
+      appliedOptionRef.current = optionRef.current;
     } finally {
       applyingOptionRef.current = false;
     }
@@ -466,17 +611,72 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
         rafId = null;
         if (chartRef.current && !chartRef.current.isDisposed()) {
           chartRef.current.resize();
+          shaderOverlayRef.current?.refresh();
         }
       });
     });
     observer.observe(el);
 
+    const handleWheel = (e: WheelEvent) => {
+      if (!isCartesianRef.current) return;
+      const mode = zoomModeRef.current;
+      if (mode !== 'x' && mode !== 'xy') return;
+      if (e.shiftKey || e.deltaY === 0 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      if (instance.isDisposed()) return;
+
+      const ids = xInsideZoomIdsRef.current;
+      if (ids.length === 0) return;
+
+      e.preventDefault();
+      if (mode === 'x') e.stopPropagation();
+
+      const xKey = buildZoomKey('x', 0);
+      let currentX = zoomStateRef.current[xKey];
+      try {
+        const liveOpt = instance.getOption() as { dataZoom?: unknown };
+        const extracted = extractZoomStateFromOption(liveOpt?.dataZoom);
+        if (Object.keys(extracted).length > 0) {
+          zoomStateRef.current = { ...zoomStateRef.current, ...extracted };
+          if (extracted[xKey]) currentX = extracted[xKey];
+        }
+      } catch {
+        // Fallback to cached ref state
+      }
+
+      const factor = wheelDeltaToZoomFactor(e.deltaY, e.deltaMode);
+      const nextX = computeScaledWindow(currentX, factor, 'end');
+      zoomStateRef.current = { ...zoomStateRef.current, [xKey]: nextX };
+      syncZoomUiState(zoomStateRef.current);
+
+      instance.dispatchAction({
+        type: 'dataZoom',
+        batch: ids.map((dzId) => ({
+          dataZoomId: dzId,
+          start: nextX.start,
+          end: nextX.end,
+        })),
+      });
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false, capture: true });
+
     return () => {
+      el.removeEventListener('wheel', handleWheel, { capture: true });
       if (rafId !== null) cancelAnimationFrame(rafId);
       observer.disconnect();
+      hoveredLegendSeriesRef.current = null;
+      shaderOverlayRef.current?.clearHighlight();
+      unregisterCrosshair?.();
+      if (hasTemporalSync) {
+        instance.off('updateAxisPointer', handleAxisPointerEmit);
+        instance.off('globalout', handleGlobalOutEmit);
+      }
+      instance.off('highlight', handleLegendHighlight);
+      instance.off('downplay', handleLegendDownplay);
+      instance.off('legendselectchanged', handleLegendClear);
+      instance.off('globalout', handleLegendClear);
       registry?.unregister(resolvedId);
       instance.off('datazoom', handleZoom as unknown as (...args: unknown[]) => void);
-      if (syncGroup) {
+      if (useNativeConnect && syncGroup) {
         const nextCount = (syncGroupCounts.get(syncGroup) ?? 1) - 1;
         if (nextCount <= 0) {
           syncGroupCounts.delete(syncGroup);
@@ -492,9 +692,10 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
       if (!instance.isDisposed()) {
         instance.dispose();
       }
+      appliedOptionRef.current = null;
       chartRef.current = null;
     };
-  }, [activeTheme, syncGroup, emptyMessage, registry, resolvedId, resolvedTitle, syncZoomUiState]);
+  }, [activeTheme, syncGroup, hasTemporalSync, crosshairSync, isEmptyState, registry, resolvedId, resolvedTitle, syncZoomUiState]);
 
   // Apply reactive option updates (including WebSocket ticks) while preserving live X & Y zoom
   useEffect(() => {
@@ -516,11 +717,20 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
       savedZoom: zoomStateRef.current,
       theme: activeTheme,
       showSliders: effectiveShowSliders,
+      anchorLatestOnWheel: true,
     });
-    optionRef.current = merged.option;
+    xInsideZoomIdsRef.current = merged.xInsideZoomIds;
+    isCartesianRef.current = merged.isCartesian;
+    const nextOption = polishEChartsOption(enhanceLegendHighlightOption(merged.option));
+    optionRef.current = nextOption;
+    const useNotMerge = shouldUseNotMerge(appliedOptionRef.current, nextOption);
     applyingOptionRef.current = true;
     try {
-      inst.setOption(merged.option, { notMerge: true, lazyUpdate: false });
+      inst.setOption(nextOption, { notMerge: useNotMerge, lazyUpdate: false });
+      appliedOptionRef.current = nextOption;
+      if (hoveredLegendSeriesRef.current) {
+        shaderOverlayRef.current?.refresh();
+      }
     } finally {
       applyingOptionRef.current = false;
     }
@@ -546,17 +756,18 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
 
   const heightStyle = typeof height === 'number' ? `${height}px` : height;
 
-  if (emptyMessage) {
+  if (isEmptyState) {
     return (
       <div
         id={id}
         data-testid={testId}
-        className={`flex w-full min-w-0 items-center justify-center font-mono text-xs t-text-muted ${
+        data-empty-state="true"
+        className={`flex w-full min-w-0 items-center justify-center px-4 text-center font-mono text-[11px] text-[var(--text-muted)] ${
           square ? 'aspect-square' : ''
         } ${className}`}
         style={square ? undefined : { height: heightStyle }}
       >
-        {emptyMessage}
+        {emptyMessage ?? 'No data available.'}
       </div>
     );
   }
@@ -678,8 +889,8 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
       <div
         className={
           isFullscreen
-            ? 'flex flex-1 min-h-0 w-full items-stretch justify-stretch'
-            : 'w-full min-w-0'
+            ? 'relative flex flex-1 min-h-0 w-full items-stretch justify-stretch'
+            : 'relative w-full min-w-0'
         }
       >
         <div
@@ -688,6 +899,7 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
           data-testid={testId}
           data-theme={activeTheme}
           data-sync-group={syncGroup || undefined}
+          data-crosshair-synced={hasTemporalSync ? 'true' : undefined}
           data-chart-canvas="true"
           data-zoom-mode={zoomMode}
           data-zoomed={hasZoom ? 'true' : 'false'}
@@ -705,6 +917,7 @@ export const SyncedChart: React.FC<SyncedChartProps> = ({
                 : { height: heightStyle }
           }
         />
+        <LegendShaderOverlay ref={shaderOverlayRef} />
       </div>
     </div>
   );

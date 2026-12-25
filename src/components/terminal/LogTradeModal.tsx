@@ -297,7 +297,7 @@ export const LogTradeModal: React.FC = () => {
           </button>
           <button
             type="submit"
-            className="h-7 px-3 border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] font-mono text-[10px] font-semibold uppercase cursor-pointer transition-colors"
+            className="h-7 px-3 border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] font-mono text-[10px] font-semibold uppercase cursor-pointer transition-colors"
           >
             Save Trade Snapshot
           </button>

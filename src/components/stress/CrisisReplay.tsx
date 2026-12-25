@@ -218,7 +218,7 @@ export const CrisisReplay: React.FC<CrisisReplayProps> = ({
               }}
               className={`h-[22px] rounded-[2px] border px-2 cursor-pointer transition-colors ${
                 activeCrisisId === ep.id
-                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[#08090B] font-semibold'
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--text-on-accent)] font-semibold'
                   : 'border-[var(--border-subtle)] bg-[var(--bg-control)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--text-primary)]'
               }`}
             >
@@ -250,7 +250,7 @@ export const CrisisReplay: React.FC<CrisisReplayProps> = ({
                 onSelectCrisis('custom', { start: startDraft, end: endDraft });
               }
             }}
-            className="h-[22px] rounded-[2px] border border-[var(--series-4)]/50 bg-[var(--accent-cyan-soft)] px-2 text-[10px] font-medium text-[var(--series-4)] hover:bg-[var(--series-4)] hover:text-[#08090B] cursor-pointer transition-colors"
+            className="h-[22px] rounded-[2px] border border-[var(--series-4)]/50 bg-[var(--accent-cyan-soft)] px-2 text-[10px] font-medium text-[var(--series-4)] hover:bg-[var(--series-4)] hover:text-[var(--text-on-accent)] cursor-pointer transition-colors"
           >
             Apply
           </button>

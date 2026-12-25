@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, FileSpreadsheet, FileText, FileJson, Upload, Moon, Sun, Check } from 'lucide-react';
+import { Download, FileSpreadsheet, FileText, FileJson, Upload, Moon, Sun, Check, Archive, RotateCcw } from 'lucide-react';
 import { useQuantStoreApi } from '../../providers/QuantStoreProvider';
 import { useChartRegistry } from '../../providers/ChartRegistryProvider';
 import { exportActiveWorkspacePdf, exportExecutiveDossierPdf } from '../../lib/export/pdf-report';
@@ -9,6 +9,11 @@ import {
   parseAndValidateJsonSnapshot,
   triggerFileDownload,
 } from '../../lib/export/csv-export';
+import {
+  buildBackupBundle,
+  formatBackupRestoreSummary,
+  parseAndValidateBackupBundle,
+} from '../../lib/export/backup-bundle';
 import type { ThemeMode } from '../../lib/quant/types';
 
 export const ExportMenu: React.FC = () => {
@@ -20,6 +25,7 @@ export const ExportMenu: React.FC = () => {
   const [busy, setBusy] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -88,7 +94,7 @@ export const ExportMenu: React.FC = () => {
     const state = storeApi.getState();
     const snap = buildJsonSnapshot(state);
     const symSafe = state.symbol.replace(/[^A-Z0-9._-]/gi, '_');
-    const filename = `meridian_${symSafe}_snapshot_${new Date().toISOString().slice(0, 10)}.json`;
+    const filename = `aleph_${symSafe}_snapshot_${new Date().toISOString().slice(0, 10)}.json`;
     triggerFileDownload(filename, JSON.stringify(snap, null, 2), 'application/json;charset=utf-8;');
     state.setToast({ message: `Exported full workspace snapshot (${filename}).`, tone: 'success' });
     setOpen(false);
@@ -124,6 +130,48 @@ export const ExportMenu: React.FC = () => {
     reader.readAsText(file);
   };
 
+  const handleBackupExport = () => {
+    const state = storeApi.getState();
+    const bundle = buildBackupBundle(state);
+    const filename = `aleph_full_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    triggerFileDownload(filename, JSON.stringify(bundle, null, 2), 'application/json;charset=utf-8;');
+    state.setToast({
+      message: `Saved backup bundle (${formatBackupRestoreSummary(bundle.counts)}).`,
+      tone: 'success',
+    });
+    setOpen(false);
+  };
+
+  const handleBackupImport = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const state = storeApi.getState();
+    if (file.size > 5_000_000) {
+      state.setToast({ message: 'Backup bundle exceeds 5 MB limit.', tone: 'warn' });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const { data, error } = parseAndValidateBackupBundle(text);
+      if (error || !data) {
+        state.setToast({ message: error || 'Invalid backup bundle file.', tone: 'warn' });
+        return;
+      }
+      const restored = state.applyBackupBundle(data);
+      state.setToast({
+        message: `Backup restored: ${formatBackupRestoreSummary(restored)}.`,
+        tone: 'success',
+      });
+      setOpen(false);
+    };
+    reader.onerror = () => {
+      state.setToast({ message: 'Failed to read backup file.', tone: 'warn' });
+    };
+    reader.readAsText(file);
+  };
+
   return (
     <div ref={containerRef} className="relative">
       <button
@@ -143,7 +191,7 @@ export const ExportMenu: React.FC = () => {
         <div
           role="menu"
           data-testid="export-menu-dropdown"
-          className="absolute right-0 top-8 z-50 w-72 max-w-[calc(100vw-24px)] rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-[0_16px_40px_rgba(0,0,0,0.4)] p-2 flex flex-col gap-1.5 text-[11px]"
+          className="absolute right-0 top-8 z-50 w-[308px] max-w-[calc(100vw-24px)] rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-[0_16px_40px_rgba(0,0,0,0.4)] p-2 flex flex-col gap-1.5 text-[11px]"
         >
           <div className="px-1.5 pt-0.5 pb-1.5 border-b border-[var(--border-subtle)] flex items-center justify-between">
             <span className="font-mono text-[10px] font-semibold text-[var(--accent-primary)] uppercase tracking-[0.06em]">
@@ -161,7 +209,7 @@ export const ExportMenu: React.FC = () => {
                 onClick={() => setPdfTheme('light')}
                 className={`flex items-center gap-1 h-[20px] px-1.5 rounded-[2px] font-mono text-[9px] cursor-pointer transition-colors ${
                   pdfTheme === 'light'
-                    ? 'bg-[var(--accent-primary)] text-[#08090B] font-semibold'
+                    ? 'bg-[var(--accent-primary)] text-[var(--text-on-accent)] font-semibold'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -173,7 +221,7 @@ export const ExportMenu: React.FC = () => {
                 onClick={() => setPdfTheme('dark')}
                 className={`flex items-center gap-1 h-[20px] px-1.5 rounded-[2px] font-mono text-[9px] cursor-pointer transition-colors ${
                   pdfTheme === 'dark'
-                    ? 'bg-[var(--series-4)] text-[#08090B] font-semibold'
+                    ? 'bg-[var(--series-4)] text-[var(--text-on-accent)] font-semibold'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -275,6 +323,48 @@ export const ExportMenu: React.FC = () => {
             type="file"
             accept="application/json,.json"
             onChange={handleJsonImport}
+            className="hidden"
+          />
+
+          <div className="h-px bg-[var(--border-subtle)] my-0.5" />
+
+          <div className="px-1.5 flex items-center justify-between gap-2">
+            <span className="font-mono text-[9px] font-semibold uppercase tracking-[0.06em] text-[var(--text-muted)] whitespace-nowrap">
+              Full Local Backup
+            </span>
+            <span className="font-mono text-[8px] text-[var(--text-muted)] whitespace-nowrap">
+              Lists · Rules · Scripts · Trades
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="export-backup-bundle-btn"
+              onClick={handleBackupExport}
+              className="flex items-center justify-center gap-1 h-[26px] rounded-[2px] border border-[var(--accent-primary)]/45 bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-medium text-[var(--accent-primary)] hover:border-[var(--accent-primary)] cursor-pointer transition-colors"
+            >
+              <Archive className="h-3 w-3 shrink-0" />
+              Backup All
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="import-backup-bundle-btn"
+              onClick={() => backupFileInputRef.current?.click()}
+              className="flex items-center justify-center gap-1 h-[26px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-control)] px-2 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--pos)] cursor-pointer transition-colors"
+            >
+              <RotateCcw className="h-3 w-3 shrink-0" />
+              Restore
+            </button>
+          </div>
+          <input
+            ref={backupFileInputRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={handleBackupImport}
+            data-testid="import-backup-bundle-input"
             className="hidden"
           />
         </div>

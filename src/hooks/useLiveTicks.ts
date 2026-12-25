@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { LiveTick } from '../lib/quant/types';
 import { buildWsUrl } from '../lib/quant/liveTicks';
+import { MACRO_ASSET_SYMBOLS } from '../lib/quant/macro-correlation';
 import { useQuantStore } from '../providers/QuantStoreProvider';
 
 const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 8000];
@@ -37,9 +38,12 @@ export function useLiveTicks(): void {
       ? activeWatchlistGroup.symbols.slice(0, 15).join(',')
       : '';
 
+  const macroSymbolsKey = workspace === 'XASSET' ? MACRO_ASSET_SYMBOLS.join(',') : '';
+
   const targetSymbolsKey = Array.from(
     new Set([
       symbol,
+      ...(macroSymbolsKey ? macroSymbolsKey.split(',').filter(Boolean) : []),
       ...(bookSymbolsKey ? bookSymbolsKey.split(',').filter(Boolean) : []),
       ...(watchlistSymbolsKey ? watchlistSymbolsKey.split(',').filter(Boolean) : []),
     ]),

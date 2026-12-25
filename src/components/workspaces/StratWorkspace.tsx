@@ -371,7 +371,7 @@ export const StratWorkspace: React.FC<StratWorkspaceProps> = ({
                   key={sym}
                   type="button"
                   onClick={() => onJumpSymbol(sym)}
-                  className="h-7 rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-3 font-mono text-xs font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer transition-colors"
+                  className="h-7 rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-3 font-mono text-xs font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] cursor-pointer transition-colors"
                 >
                   Jump to {sym}
                 </button>
@@ -520,7 +520,7 @@ export const StratWorkspace: React.FC<StratWorkspaceProps> = ({
                 }
               }}
               disabled={legs.length === 0}
-              className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--series-4)]/50 bg-[var(--accent-cyan-soft)] px-2 text-[10px] font-mono font-medium text-[var(--series-4)] hover:bg-[var(--series-4)] hover:text-[#08090B] disabled:opacity-40 cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--series-4)]/50 bg-[var(--accent-cyan-soft)] px-2 text-[10px] font-mono font-medium text-[var(--series-4)] hover:bg-[var(--series-4)] hover:text-[var(--text-on-accent)] disabled:opacity-40 cursor-pointer transition-colors"
             >
               <Briefcase className="h-3 w-3" />
               {sentFeedback ?? 'Send Strategy to STRESS Book'}
@@ -537,7 +537,7 @@ export const StratWorkspace: React.FC<StratWorkspaceProps> = ({
               }}
               disabled={legs.length === 0}
               data-testid="strat-to-hedge-btn"
-              className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--pos)]/50 bg-[var(--pos-soft)] px-2 text-[10px] font-mono font-medium text-[var(--pos)] hover:bg-[var(--pos)] hover:text-[#08090B] disabled:opacity-40 cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--pos)]/50 bg-[var(--pos-soft)] px-2 text-[10px] font-mono font-medium text-[var(--pos)] hover:bg-[var(--pos)] hover:text-[var(--text-on-accent)] disabled:opacity-40 cursor-pointer transition-colors"
             >
               <Activity className="h-3 w-3" />
               Simulate Hedging → HEDGE
@@ -573,7 +573,7 @@ export const StratWorkspace: React.FC<StratWorkspaceProps> = ({
             <button
               type="button"
               onClick={handleAddLeg}
-              className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 text-[10px] font-mono font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1 h-[22px] rounded-[2px] border border-[var(--accent-primary)]/60 bg-[var(--accent-primary-soft)] px-2 text-[10px] font-mono font-medium text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] cursor-pointer transition-colors"
             >
               <Plus className="h-3 w-3" /> Add Leg
             </button>

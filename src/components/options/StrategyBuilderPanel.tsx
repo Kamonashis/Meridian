@@ -163,11 +163,18 @@ export const StrategyBuilderPanel: React.FC<StrategyBuilderPanelProps> = ({
       });
     });
 
+    const expiryData = evalResult.expiryPnL.map((v) => Number(v.toFixed(2)));
+    const expiryProfitArea = expiryData.map((v) => (v > 0 ? v : 0));
+    const expiryLossArea = expiryData.map((v) => (v < 0 ? v : 0));
+    const expiryLabel = `At Expiry (${evalResult.minDaysToExpiry}d)`;
+    const currentLabel = `T+${daysPassed}d${ivShockPts !== 0 ? ` · ${ivShockPts > 0 ? '+' : ''}${ivShockPts}v` : ''}`;
+
     return {
       animation: false,
       legend: {
         top: 4,
         left: 10,
+        data: [expiryLabel, currentLabel],
         textStyle: { color: t.textSecondary, fontSize: 10, fontFamily: TERMINAL_MONO_STACK },
         itemWidth: 12,
         itemHeight: 3,
@@ -179,7 +186,15 @@ export const StrategyBuilderPanel: React.FC<StrategyBuilderPanelProps> = ({
         borderWidth: 0,
         padding: 0,
         extraCssText: 'box-shadow:none;',
-        formatter: buildTerminalTooltip(theme, (v) => (typeof v === 'number' ? fmtSignedDollar(v) : '—')),
+        formatter: (raw: unknown) => {
+          const base = buildTerminalTooltip(theme, (v) => (typeof v === 'number' ? fmtSignedDollar(v) : '—'));
+          const arr = Array.isArray(raw) ? raw : [raw];
+          const filtered = arr.filter((e) => {
+            const name = (e as { seriesName?: string } | null)?.seriesName ?? '';
+            return !name.startsWith('_');
+          });
+          return base(filtered as Parameters<typeof base>[0]);
+        },
       },
       grid: { left: 16, right: 62, top: 32, bottom: 26 },
       xAxis: {
@@ -196,22 +211,37 @@ export const StrategyBuilderPanel: React.FC<StrategyBuilderPanelProps> = ({
           formatter: (v: number) => fmtSignedDollar(v),
         },
       },
-      visualMap: {
-        show: false,
-        seriesIndex: 0,
-        pieces: [
-          { lt: 0, color: t.neg },
-          { gte: 0, color: t.pos },
-        ],
-      },
       series: [
         {
-          name: `At Expiry (${evalResult.minDaysToExpiry}d)`,
+          name: '_profitFill',
           type: 'line',
-          data: evalResult.expiryPnL.map((v) => Number(v.toFixed(2))),
+          data: expiryProfitArea,
           showSymbol: false,
-          lineStyle: { width: 2 },
-          areaStyle: { opacity: 0.14 },
+          silent: true,
+          tooltip: { show: false },
+          lineStyle: { width: 0, opacity: 0 },
+          areaStyle: { color: t.pos, opacity: 0.16, origin: 0 },
+          z: 1,
+        },
+        {
+          name: '_lossFill',
+          type: 'line',
+          data: expiryLossArea,
+          showSymbol: false,
+          silent: true,
+          tooltip: { show: false },
+          lineStyle: { width: 0, opacity: 0 },
+          areaStyle: { color: t.neg, opacity: 0.16, origin: 0 },
+          z: 1,
+        },
+        {
+          name: expiryLabel,
+          type: 'line',
+          data: expiryData,
+          showSymbol: false,
+          lineStyle: { color: t.textPrimary, width: 2 },
+          itemStyle: { color: t.textPrimary },
+          z: 3,
           markLine: {
             silent: true,
             symbol: 'none',
@@ -220,12 +250,13 @@ export const StrategyBuilderPanel: React.FC<StrategyBuilderPanelProps> = ({
           },
         },
         {
-          name: `T+${daysPassed}d${ivShockPts !== 0 ? ` · ${ivShockPts > 0 ? '+' : ''}${ivShockPts}v` : ''}`,
+          name: currentLabel,
           type: 'line',
           data: evalResult.currentPnL.map((v) => Number(v.toFixed(2))),
           showSymbol: false,
-          lineStyle: { color: t.accentPrimary, width: 1.4, type: 'dashed' },
+          lineStyle: { color: t.accentPrimary, width: 1.5, type: 'dashed' },
           itemStyle: { color: t.accentPrimary },
+          z: 4,
         },
       ],
     };
@@ -247,7 +278,7 @@ export const StrategyBuilderPanel: React.FC<StrategyBuilderPanelProps> = ({
             type="button"
             onClick={addBlankLeg}
             disabled={legs.length >= 8}
-            className="h-[22px] rounded-[2px] border border-[var(--accent-primary)]/70 bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] disabled:opacity-40 cursor-pointer"
+            className="h-[22px] rounded-[2px] border border-[var(--accent-primary)]/70 bg-[var(--accent-primary-soft)] px-2 font-mono text-[10px] font-semibold text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] disabled:opacity-40 cursor-pointer"
           >
             + Leg
           </button>
@@ -309,7 +340,7 @@ export const StrategyBuilderPanel: React.FC<StrategyBuilderPanelProps> = ({
           </div>
         </div>
         <div className="bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">
-          <div className="text-[9px] font-mono uppercase tracking-[0.05em] text-[var(--text-muted)]">ν ($/1v)</div>
+          <div className="text-[9px] font-mono tracking-[0.05em] text-[var(--text-muted)]">ν ($/1v)</div>
           <div className="font-mono tabular-nums text-[11px] font-semibold text-[var(--text-primary)]">{fmtSignedDollar(evalResult.greeks.vega)}</div>
         </div>
         <div className="bg-[var(--bg-elevated)]/40 px-2.5 py-1.5">

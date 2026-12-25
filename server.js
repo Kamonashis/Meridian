@@ -3346,7 +3346,7 @@ var ALLOWED_GEMINI_MODEL_IDS = new Set(GEMINI_MODELS.map((m) => m.id));
 var DEPRECATED_GEMINI_RE = /^(gemini-1\.5|gemini-2\.0|gemini-pro$|gemini-1\.0)/i;
 var SAFE_MODEL_RE = /^[a-zA-Z0-9._\-:/]{1,96}$/;
 var SYSTEM_PROMPT = [
-  "You are an institutional quantitative analyst embedded inside Meridian Quant Terminal.",
+  "You are an institutional quantitative analyst embedded inside Aleph.",
   "Always ground numeric claims strictly in the provided LIVE_TELEMETRY JSON block when present.",
   "If a metric is missing, null, or low-sample, explicitly state that it is unavailable rather than fabricating a number.",
   "Use concise Markdown structure: brief headings, crisp bullet points, compact hairline tables when comparing figures, and standard LaTeX math ($...$ inline, $$...$$ block) for quantitative formulas.",
@@ -3941,10 +3941,15 @@ async function startServer() {
       }
     }
   });
+  const server = http.createServer(app);
   if (!isProd) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server, path: "/__vite_hmr" },
+        hmr: process.env.DISABLE_HMR !== "true"
+      },
       appType: "spa"
     });
     app.use(vite.middlewares);
@@ -3955,7 +3960,6 @@ async function startServer() {
       res.sendFile(path.join(distDir, "index.html"));
     });
   }
-  const server = http.createServer(app);
   const tickHub = attachTickHub(server);
   const shutdown = () => {
     tickHub.close();
@@ -3964,7 +3968,7 @@ async function startServer() {
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
   server.listen(port, "0.0.0.0", () => {
-    console.log(`Meridian Quant Terminal listening on http://localhost:${port} (WS /ws/ticks)`);
+    console.log(`Aleph listening on http://localhost:${port} (WS /ws/ticks)`);
   });
 }
 startServer().catch((err) => {

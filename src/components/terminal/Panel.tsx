@@ -9,7 +9,7 @@ interface KpiItem {
 
 export const KpiStrip: React.FC<{ items: KpiItem[] }> = ({ items }) => {
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-px border-b border-[var(--bg-seam)] bg-[var(--bg-seam)]">
+    <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-4 xl:grid-cols-8 gap-px border-b border-[var(--bg-seam)] bg-[var(--bg-seam)]">
       {items.map((item) => {
         const toneClass =
           item.tone === 'positive'

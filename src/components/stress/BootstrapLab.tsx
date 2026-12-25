@@ -306,7 +306,7 @@ export const BootstrapLab: React.FC<BootstrapLabProps> = ({ positions, stressDat
               type="button"
               onClick={() => void handleRun()}
               disabled={!stressData || positions.length === 0}
-              className="inline-flex items-center gap-1 h-6 rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary)] px-2.5 text-[10px] font-semibold text-[#08090B] disabled:opacity-40 cursor-pointer hover:brightness-110 transition-all"
+              className="inline-flex items-center gap-1 h-6 rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary)] px-2.5 text-[10px] font-semibold text-[var(--text-on-accent)] disabled:opacity-40 cursor-pointer hover:brightness-110 transition-all"
             >
               <Play className="h-3 w-3" /> Run Bootstrap
             </button>

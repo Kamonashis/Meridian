@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { OptionsResponse } from '../../lib/quant/types';
 import { timeToExpiryYears } from '../../lib/quant/options';
 import {
@@ -11,10 +11,13 @@ import {
 } from '../../lib/quant/options-chain';
 import { Panel, ToggleChip } from '../terminal/Panel';
 import { fmtCompact, fmtNum, fmtPct } from '../../lib/format';
+import { findNearestStrikeIndex } from './strikeLink';
 
 interface OptionsChainPanelProps {
   options: OptionsResponse;
   maxPain: number | null;
+  linkedStrike?: number | null;
+  onSelectStrike?: (strike: number) => void;
   onExpirationChange: (exp: string) => void;
   onAddLeg: (type: 'call' | 'put', side: 'buy' | 'sell', strike: number, expiration: string, premium: number, iv: number) => void;
 }
@@ -37,13 +40,22 @@ function fmtGexShort(val: number): string {
   return `${val > 0 ? '+' : ''}${Math.abs(val) >= 100 ? val.toFixed(0) : val.toFixed(1)}`;
 }
 
+function fmtCount(val: number): string {
+  if (!Number.isFinite(val) || val <= 0) return '0';
+  if (val < 1000) return Math.round(val).toString();
+  return fmtCompact(val);
+}
+
 export const OptionsChainPanel: React.FC<OptionsChainPanelProps> = ({
   options,
   maxPain,
+  linkedStrike = null,
+  onSelectStrike,
   onExpirationChange,
   onAddLeg,
 }) => {
   const [rangePct, setRangePct] = useState<ChainRangeFilter>('10');
+  const linkedRowRef = useRef<HTMLTableRowElement | null>(null);
   const [moneyness, setMoneyness] = useState<ChainMoneynessFilter>('all');
   const [minOI, setMinOI] = useState<number>(0);
   const [minVol, setMinVol] = useState<number>(0);
@@ -80,6 +92,16 @@ export const OptionsChainPanel: React.FC<OptionsChainPanelProps> = ({
     [enriched, moneyness, rangePct, minOI, minVol, sortBy, sortDir],
   );
 
+  const linkedVisibleIdx = useMemo(
+    () => findNearestStrikeIndex(visibleRows.map((r) => r.strike), linkedStrike),
+    [visibleRows, linkedStrike],
+  );
+
+  useEffect(() => {
+    if (linkedStrike === null || linkedVisibleIdx < 0) return;
+    linkedRowRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [linkedStrike, linkedVisibleIdx]);
+
   const handleSort = (key: ChainSortKey) => {
     if (sortBy === key) {
       setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
@@ -101,7 +123,7 @@ export const OptionsChainPanel: React.FC<OptionsChainPanelProps> = ({
           type="button"
           onClick={() => onAddLeg(type, 'buy', strike, options.selectedExpiration, prem, side.iv)}
           title={`Buy ${type.toUpperCase()} ${strike} @ $${prem} in Strategy Builder`}
-          className="h-[15px] w-[15px] rounded-[2px] border border-[var(--pos)]/50 text-[var(--pos)] hover:bg-[var(--pos)] hover:text-[#08090B] font-mono text-[9px] leading-none cursor-pointer"
+          className="h-[15px] w-[15px] rounded-[2px] border border-[var(--pos)]/50 text-[var(--pos)] hover:bg-[var(--pos)] hover:text-[var(--text-on-accent)] font-mono text-[9px] leading-none cursor-pointer"
         >
           B
         </button>
@@ -123,7 +145,7 @@ export const OptionsChainPanel: React.FC<OptionsChainPanelProps> = ({
   return (
     <Panel
       title={`Options Chain — ${options.selectedExpiration}`}
-      subtitle={`${visibleRows.length} of ${enriched.length} strikes · click column header to sort · B/S adds leg to Strategy Builder`}
+      subtitle={`${visibleRows.length} of ${enriched.length} strikes · click Strike to link charts · B/S adds leg to Strategy Builder`}
       noPad
       actions={
         <div className="flex flex-wrap items-center gap-1.5">
@@ -192,7 +214,7 @@ export const OptionsChainPanel: React.FC<OptionsChainPanelProps> = ({
               <th className={thCls} onClick={() => handleSort('callVol')}>Vol{sortArrow('callVol')}</th>
               {showAllGreeks && (
                 <>
-                  <th className={thCls} onClick={() => handleSort('callVega')}>ν{sortArrow('callVega')}</th>
+                  <th className={`${thCls} normal-case`} onClick={() => handleSort('callVega')}>ν{sortArrow('callVega')}</th>
                   <th className={thCls} onClick={() => handleSort('callTheta')}>Θ{sortArrow('callTheta')}</th>
                   <th className={thCls} onClick={() => handleSort('callGamma')}>Γ{sortArrow('callGamma')}</th>
                   <th className={thCls} onClick={() => handleSort('callDelta')}>Δ{sortArrow('callDelta')}</th>
@@ -215,7 +237,7 @@ export const OptionsChainPanel: React.FC<OptionsChainPanelProps> = ({
                   <th className={thCls} onClick={() => handleSort('putDelta')}>Δ{sortArrow('putDelta')}</th>
                   <th className={thCls} onClick={() => handleSort('putGamma')}>Γ{sortArrow('putGamma')}</th>
                   <th className={thCls} onClick={() => handleSort('putTheta')}>Θ{sortArrow('putTheta')}</th>
-                  <th className={thCls} onClick={() => handleSort('putVega')}>ν{sortArrow('putVega')}</th>
+                  <th className={`${thCls} normal-case`} onClick={() => handleSort('putVega')}>ν{sortArrow('putVega')}</th>
                 </>
               )}
               <th className={thCls} onClick={() => handleSort('putVol')}>Vol{sortArrow('putVol')}</th>
@@ -231,18 +253,28 @@ export const OptionsChainPanel: React.FC<OptionsChainPanelProps> = ({
                 </td>
               </tr>
             ) : (
-              visibleRows.map((row) => {
+              visibleRows.map((row, idx) => {
                 const c = row.call;
                 const pt = row.put;
-                const cBg = c?.itm ? 'bg-[var(--pos)]/[0.06]' : '';
-                const pBg = pt?.itm ? 'bg-[var(--neg)]/[0.06]' : '';
-                const atmRing = row.isATM ? 'border-y border-[var(--accent-primary)]/70' : 'border-b border-[var(--border-subtle)]/60';
+                const isLinked = idx === linkedVisibleIdx;
+                const cBg = isLinked ? 'bg-[var(--accent-primary-soft)]' : c?.itm ? 'bg-[var(--pos)]/[0.06]' : '';
+                const pBg = isLinked ? 'bg-[var(--accent-primary-soft)]' : pt?.itm ? 'bg-[var(--neg)]/[0.06]' : '';
+                const atmRing = isLinked
+                  ? 'border-y border-[var(--accent-primary)] ring-1 ring-inset ring-[var(--accent-primary)]/60'
+                  : row.isATM
+                    ? 'border-y border-[var(--accent-primary)]/70'
+                    : 'border-b border-[var(--border-subtle)]/60';
                 return (
-                  <tr key={row.strike} className={`${atmRing} hover:bg-[var(--bg-hover)]/60 transition-colors`}>
+                  <tr
+                    key={row.strike}
+                    ref={isLinked ? linkedRowRef : undefined}
+                    data-linked={isLinked ? 'true' : undefined}
+                    className={`${atmRing} hover:bg-[var(--bg-hover)]/60 transition-colors`}
+                  >
                     {/* Calls */}
                     <td className={`px-1.5 py-1 text-[var(--pos)] ${cBg}`}>{c ? fmtGexShort(c.gex) : '—'}</td>
-                    <td className={`px-1.5 py-1 text-[var(--text-secondary)] ${cBg}`}>{c ? fmtCompact(c.contract.openInterest) : '—'}</td>
-                    <td className={`px-1.5 py-1 text-[var(--text-secondary)] ${cBg}`}>{c ? fmtCompact(c.contract.volume) : '—'}</td>
+                    <td className={`px-1.5 py-1 text-[var(--text-secondary)] ${cBg}`}>{c ? fmtCount(c.contract.openInterest) : '—'}</td>
+                    <td className={`px-1.5 py-1 text-[var(--text-secondary)] ${cBg}`}>{c ? fmtCount(c.contract.volume) : '—'}</td>
                     {showAllGreeks && (
                       <>
                         <td className={`px-1.5 py-1 text-[var(--text-muted)] ${cBg}`}>{c ? fmtNum(c.vega, 2) : '—'}</td>
@@ -258,11 +290,24 @@ export const OptionsChainPanel: React.FC<OptionsChainPanelProps> = ({
                     </td>
 
                     {/* Strike Center Column */}
-                    <td className="px-2 py-1 text-center font-semibold bg-[var(--bg-control)] border-x border-[var(--border-subtle)] whitespace-nowrap text-[var(--text-primary)]">
+                    <td
+                      onClick={() => onSelectStrike?.(row.strike)}
+                      title={onSelectStrike ? `Pin strike ${row.strike} across all OPT charts` : undefined}
+                      className={`px-2 py-1 text-center font-semibold border-x border-[var(--border-subtle)] whitespace-nowrap transition-colors ${
+                        onSelectStrike ? 'cursor-pointer hover:bg-[var(--accent-primary-soft)]' : ''
+                      } ${
+                        isLinked
+                          ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
+                          : 'bg-[var(--bg-control)] text-[var(--text-primary)]'
+                      }`}
+                    >
                       <span>{fmtNum(row.strike, row.strike % 1 === 0 ? 0 : 1)}</span>
                       <span className="ml-1 inline-flex items-center gap-0.5 align-middle">
+                        {isLinked && (
+                          <span className="px-1 rounded-[1px] bg-[var(--accent-primary)] text-[var(--text-on-accent)] text-[8px] font-bold">PIN</span>
+                        )}
                         {row.isATM && (
-                          <span className="px-1 rounded-[1px] bg-[var(--accent-primary)] text-[#08090B] text-[8px] font-bold">ATM</span>
+                          <span className="px-1 rounded-[1px] bg-[var(--accent-primary)] text-[var(--text-on-accent)] text-[8px] font-bold">ATM</span>
                         )}
                         {row.isCallWall && (
                           <span className="px-1 rounded-[1px] bg-[var(--pos)]/20 text-[var(--pos)] text-[8px] font-bold">CW</span>
@@ -290,8 +335,8 @@ export const OptionsChainPanel: React.FC<OptionsChainPanelProps> = ({
                         <td className={`px-1.5 py-1 text-[var(--text-muted)] ${pBg}`}>{pt ? fmtNum(pt.vega, 2) : '—'}</td>
                       </>
                     )}
-                    <td className={`px-1.5 py-1 text-[var(--text-secondary)] ${pBg}`}>{pt ? fmtCompact(pt.contract.volume) : '—'}</td>
-                    <td className={`px-1.5 py-1 text-[var(--text-secondary)] ${pBg}`}>{pt ? fmtCompact(pt.contract.openInterest) : '—'}</td>
+                    <td className={`px-1.5 py-1 text-[var(--text-secondary)] ${pBg}`}>{pt ? fmtCount(pt.contract.volume) : '—'}</td>
+                    <td className={`px-1.5 py-1 text-[var(--text-secondary)] ${pBg}`}>{pt ? fmtCount(pt.contract.openInterest) : '—'}</td>
                     <td className={`px-1.5 py-1 text-[var(--neg)] ${pBg}`}>{pt ? fmtGexShort(pt.gex) : '—'}</td>
                   </tr>
                 );

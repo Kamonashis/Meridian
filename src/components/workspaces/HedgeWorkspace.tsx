@@ -339,6 +339,7 @@ export const HedgeWorkspace: React.FC<HedgeWorkspaceProps> = ({
       grid: { top: 16, left: 54, right: 58, bottom: 24 },
       tooltip: {
         ...base.tooltip,
+        confine: true,
         formatter: buildTerminalTooltip(theme, (val, sName) => {
           if (Array.isArray(val) && val.length >= 2) {
             return `${fmtPrice(Number(val[1]), history.meta.currency)}`;
@@ -436,6 +437,7 @@ export const HedgeWorkspace: React.FC<HedgeWorkspaceProps> = ({
       grid: { top: 14, left: 54, right: 20, bottom: 24 },
       tooltip: {
         ...base.tooltip,
+        confine: true,
         formatter: buildTerminalTooltip(theme, (val) => fmtSignedDollar(Number(val))),
       },
       xAxis: {
@@ -502,6 +504,7 @@ export const HedgeWorkspace: React.FC<HedgeWorkspaceProps> = ({
       grid: { top: 14, left: 54, right: 58, bottom: 24 },
       tooltip: {
         ...base.tooltip,
+        confine: true,
         formatter: buildTerminalTooltip(theme, (val, sName) => {
           const n = Number(val);
           if (!Number.isFinite(n)) return '—';
@@ -879,7 +882,7 @@ export const HedgeWorkspace: React.FC<HedgeWorkspaceProps> = ({
               }
             }}
             data-testid="hedge-run-sim-btn"
-            className="h-[22px] px-2.5 rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[#08090B] font-mono text-[10px] font-semibold uppercase tracking-[0.04em] inline-flex items-center gap-1 cursor-pointer transition-colors"
+            className="h-[22px] px-2.5 rounded-[2px] border border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] hover:bg-[var(--accent-primary)] hover:text-[var(--text-on-accent)] font-mono text-[10px] font-semibold uppercase tracking-[0.04em] inline-flex items-center gap-1 cursor-pointer transition-colors"
           >
             <Play className="h-2.5 w-2.5" />
             {mcRunning ? `${mcProgress.done}/${mcProgress.total}` : 'RUN SIM'}
@@ -932,9 +935,9 @@ export const HedgeWorkspace: React.FC<HedgeWorkspaceProps> = ({
       </KpiStrip>
 
       {/* Main Asymmetric Layout: Hero Path + Side Rule Horserace / Dist, then paired 6/6 analytics */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-px bg-[var(--bg-seam)]">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-px bg-[var(--bg-seam)]">
         {/* Top Left (8 cols): Hero Underlying Path & Net P&L */}
-        <div className="xl:col-span-8 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
+        <div className="lg:col-span-8 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
           <TerminalPanel
             title={`${history.meta.symbol} Underlying Path & Net P&L`}
             subtitle={deferredCfg.mode === 'monte_carlo' ? 'Sample MC path #1 + execution pins' : `${historicalSlice.slice.length} bars (${interval})`}
@@ -1000,7 +1003,7 @@ export const HedgeWorkspace: React.FC<HedgeWorkspaceProps> = ({
         </div>
 
         {/* Right Column: Rule Horserace + Distribution + Structure & Friction Controls */}
-        <div className="xl:col-span-4 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
+        <div className="lg:col-span-4 flex flex-col gap-px bg-[var(--bg-seam)] min-w-0">
           <TerminalPanel
             title="Rebalancing Rule Horserace"
             subtitle="Click row to inspect path"
